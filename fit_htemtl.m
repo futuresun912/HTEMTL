@@ -5,7 +5,9 @@ function model = fit_htemtl(X, y, options)
 %   Fields: lam, gamma, beta, hidden, depth, phi, max_iter, regression.
 %   The default depth is one. Set depth to two or more for pHTEMTL.
 %   MODEL.W is the d-by-T prediction matrix. MODEL.Z and MODEL.L are cells.
-%   Requires python3 on PATH with NumPy and SciPy installed.
+%   With compact=true use Z_left{i} * Z_right{i}' and similarly for L.
+%   Use wide=true for more features than total samples. Implies compact.
+%   Requires Python with NumPy and SciPy on PATH.
 if nargin < 3
     options = struct();
 end
@@ -15,7 +17,7 @@ end
 if ~isstruct(options) || ~isscalar(options)
     error('fit_htemtl:options', 'Expected a scalar options struct.');
 end
-allowed = {'lam','gamma','beta','hidden','depth','phi','max_iter','regression'};
+allowed = {'lam','gamma','beta','hidden','depth','phi','max_iter','regression','wide','compact'};
 keys = fieldnames(options);
 for i = 1:numel(keys)
     k = keys{i};
@@ -37,7 +39,11 @@ save(fullfile(folder,'input.mat'), 'X', 'y', 'options', '-v7');
 % No data-dependent paths or option values enter the command string.
 setenv('HTEMTL_MAT_DIR', folder);
 cd(fileparts(mfilename('fullpath')));
-[status, output] = system('python3 mat_bridge.py 2>&1');
+if ispc
+    [status, output] = system('python mat_bridge.py 2>&1');
+else
+    [status, output] = system('python3 mat_bridge.py 2>&1');
+end
 if status ~= 0
     error('fit_htemtl:python', 'Python fit failed. %s', output);
 end

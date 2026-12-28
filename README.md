@@ -6,6 +6,26 @@ models in Eqs. (9) and (12) of [Jin et al., ECAI 2023](https://doi.org/10.3233/F
 The [authors' original MATLAB repository](https://github.com/jiachunjin/HTEMTL)
 is a useful reference for the loss, synthetic design and initialization.
 
+## Recent experiments
+
+- [Anchored updates](ANCHORED.md) test the hidden map under the stronger
+  posterior initialization on 20 new synthetic draws. Progressive ER / AUC
+  improves from .19380 / .89386 to .19068 / .89602. The AUC increase
+  over a matched L = 0 control is .00033. The interval includes zero
+  against a separately tuned control. The last Z recovers groups less
+  accurately, even though prediction improves.
+- [Shared shallow fitting](FASHION_RANK.md) uses the same penalties at
+  both depths and learns the feature map from training images alone.
+  On 30 Fashion-MNIST splits progressive fitting improves AUC on 29, but
+  setting L = 0 yields nearly the same mean. AUC .99022 is .00028 below
+  the published progressive reference. A separate [normalization
+  check](FASHION_NORMALIZE.md) on ten additional draws yields .990376
+  AUC, with slightly higher ER and CPU cost than its paired baseline.
+- [WideTasks](WIDE.md) reduces wide problems to training coordinates and
+  returns compact maps. Including preparation, it runs 2.24–13.38 times
+  as fast as the previous compact implementation on the four synthetic
+  workloads tested. Both wide and compact fits are available from Octave.
+
 ## Results and attribution
 
 The experiments separate the paper objectives from optional changes in
@@ -92,7 +112,7 @@ zero L at all layers.
 ### MATLAB and GNU Octave
 
 Put this directory on your MATLAB/Octave path and make sure `python3`
-on the system path has the dependencies above. The bridge uses temporary
+(or `python` on Windows) has the dependencies above. The bridge uses temporary
 MAT files and the same Python solver. Per-call process startup is excluded
 from the Python benchmark.
 
@@ -107,6 +127,10 @@ scores = X{1} * model.W(:,1);
 The interface was tested with GNU Octave 9.4.0. MATLAB itself was
 unavailable. This interface accepts a training set and an options struct.
 Use the validation data outside the solver to select hyperparameters.
+Set `compact=true` to export factor pairs instead of dense maps.
+For d larger than the total training sample count, `wide=true` enables
+the [reduced solver](WIDE.md) and implies compact output. Windows has
+not been tested.
 
 ### Reuse a training fold
 

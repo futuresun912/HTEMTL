@@ -21,7 +21,7 @@ def run(directory):
     raw = data['options'].item()
     for key in raw._fieldnames:
         value = float(getattr(raw, key).item())
-        if key in ('hidden', 'regression'):
+        if key in ('hidden', 'regression', 'wide', 'compact'):
             if value not in (0., 1.):
                 raise ValueError(f"{key} should be logical")
             value = bool(value)
@@ -30,10 +30,25 @@ def run(directory):
                 raise ValueError(f"{key} should be integral")
             value = int(value)
         options[key] = value
-    result = fit(data['X'].ravel(order='F'), data['y'].ravel(order='F'), **options)
-    savemat(directory / 'output.mat', dict(
-        W=result.W, W1=result.W1, Z=cells(result.Z), L=cells(result.L),
-        nit=result.nit, objective=result.objective, converged=result.converged))
+    x, y = data['X'].ravel(order='F'), data['y'].ravel(order='F')
+    wide = options.pop('wide', False)
+    compact = options.pop('compact', wide)
+    if wide:
+        from wide import WideTasks
+        if not compact:
+            raise ValueError("Wide fits always return factor maps")
+        result = WideTasks(x, y, regression=options.pop('regression', False)).fit(**options)
+    else:
+        result = fit(x, y, compact=compact, **options)
+    out = dict(W=result.W, W1=result.W1, nit=result.nit, objective=result.objective,
+               converged=result.converged, compact=compact)
+    for key, maps in [('Z', result.Z), ('L', result.L)]:
+        if compact:
+            out[key + '_left'] = cells([a.left for a in maps])
+            out[key + '_right'] = cells([a.right for a in maps])
+        else:
+            out[key] = cells(maps)
+    savemat(directory / 'output.mat', out)
 
 
 if __name__ == '__main__':
