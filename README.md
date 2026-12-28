@@ -8,6 +8,27 @@ is a useful reference for the loss, synthetic design and initialization.
 
 ## New results
 
+- [Fashion-MNIST](FASHION_KERNEL.md). Mixed gradient scales and a
+  common training origin improve ER on 10/10 draws and AUC on 9/10
+  for both models. Without pooled class labels, HTEMTL reaches
+  .032311 ER / .990413 AUC and pHTEMTL .031300 / .990989. Both clear
+  their reference means. Median split CPU time increases 32%.
+  Disabling hidden maps gives essentially the same progressive mean.
+  The [batch predictor](FASHION_KERNEL.md#fit-once-and-score-new-images)
+  fits directly from training images and binary labels.
+- [School](SCHOOL_CENTERED.md). Local intercepts, compression and a
+  smaller optimization budget reduce ten-fold selection and refit
+  time from 5.208 to 2.675 seconds. Progressive RMSE / MAE improves
+  from 10.01499 / 7.93398 to 10.00179 / 7.90331. Errors increase in
+  small schools. [Shrinking local means](SCHOOL_OFFSETS.md) reduces
+  that gap on 20 further splits with fixed settings.
+- [SharedWideTasks](SHARED_WIDE.md) uses one training basis across
+  all tasks. At the default tolerance, median training is 3.14×
+  faster on Fashion-MNIST and 10.70× on CIFAR-10 in an additional
+  wide one-vs-rest test. ER and top-1 accuracy agree on every pair.
+
+## Earlier updates
+
 - [Terminal task groups](TRANSPORT.md). On 24 new synthetic draws,
   the final pHTEMTL task map improves pair AUC from .85577 to .95638.
   A single progressive fit uses .084 s versus .194 s mean CPU time.
@@ -58,6 +79,7 @@ optimization schedules.
 | [Synthetic, posterior start, seeds 20–39](REFINE.md) | .18900 / .89753 | .18943 / .89745 | Initializer alone .18798 / .89803 |
 | [Fashion-MNIST, gradient features and KPCA](FASHION.md) | .04706 / .98556 | .04533 / .98564 | STL .06124 / .98194 |
 | [Fashion-MNIST, partial whitening](FASHION.md#partial-whitening-without-pooled-labels) | .03590 / .98890 | .03514 / .98943 | Same-feature STL .11368 / .96539 |
+| [Fashion-MNIST, mixed scales and common origin](FASHION_KERNEL.md) | .03231 / .99041 | .03130 / .99099 | pHTEMTL L = 0, .03126 / .99099 |
 | [Fashion-MNIST, supervised transfer](FASHION.md#supervised-transfer-results) | .02884 / .99253 | .02931 / .99194 | Direct pooled KRR .02453 / .99343 |
 | [CIFAR-10, descriptors](IMAGES.md) | .14442 / .92213 | .14213 / .92409 | STL .16021 / .90781 |
 | [AwA2, attribute tasks](IMAGES.md) | .11006 / .94739 | .11962 / .93987 | See matched hidden-term ablations |
@@ -71,8 +93,8 @@ and 60–79. On seeds 0–9 the revised shallow AUC is .890573, just below
 .8906 before rounding.
 
 On Fashion-MNIST, partial whitening brings HTEMTL above both targets
-without pooled labels. The progressive AUC remains slightly below its
-reference. The supervised transfer version clears both, though the
+without pooled labels. The mixed-scale representation also clears both progressive
+references. The supervised transfer version clears both, though the
 direct pooled classifier has the best mean results. In matched two-layer
 fits on CIFAR-10 pixels and AwA2, enabling the hidden term reduces error
 in all ten splits per dataset. Extra depth helps on CIFAR-10 and hurts
@@ -141,6 +163,9 @@ model = fit_htemtl(X, y, struct('depth', 2, 'lam', .15, 'gamma', .25));
 scores = X{1} * model.W(:,1);
 % A single design with two target columns
 shared = fit_htemtl(X{1}, X{1}(:,1:2) > 0, struct('compact', true));
+% A wide design shared by three tasks
+A = randn(24,120);
+reduced = fit_htemtl(A, A(:,1:3) > 0, struct('wide', true, 'depth', 2, 'gtol', 0));
 ```
 
 The interface was tested with GNU Octave 9.4.0. MATLAB itself was
@@ -148,8 +173,9 @@ unavailable. This interface accepts a training set and an options struct.
 Use the validation data outside the solver to select hyperparameters.
 Set `compact=true` to export factor pairs instead of dense maps.
 For d larger than the total training sample count, `wide=true` enables
-the [reduced solver](WIDE.md) and implies compact output. Windows has
-not been tested.
+the [reduced solver](WIDE.md) and implies compact output. For
+[shared matrices](SHARED_WIDE.md), count the rows of X just once.
+Windows has not been tested.
 
 ### Reuse a training fold
 

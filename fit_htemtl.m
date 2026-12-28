@@ -3,12 +3,13 @@ function model = fit_htemtl(X, y, options)
 %   MODEL = FIT_HTEMTL(X, Y, OPTIONS) takes cell arrays of task designs
 %   (examples by features) and label vectors, plus an optional scalar struct.
 %   For aligned tasks pass one numeric n-by-d X and n-by-T Y instead.
-%   Matrix inputs use SharedTasks, which also supports d > n.
+%   Matrix inputs accept gtol for L-BFGS. Use 0 to rely on relative loss.
 %   Fields: lam, gamma, beta, hidden, depth, phi, max_iter, regression.
 %   The default depth is one. Set depth to two or more for pHTEMTL.
 %   MODEL.W is the d-by-T prediction matrix. MODEL.Z and MODEL.L are cells.
 %   With compact=true use Z_left{i} * Z_right{i}' and similarly for L.
-%   Use wide=true for more features than total samples. Implies compact.
+%   With wide=true use more features than rows of a shared X, or more
+%   features than total rows in cell inputs. Implies compact.
 %   Requires Python with NumPy and SciPy on PATH.
 if nargin < 3
     options = struct();
@@ -23,7 +24,7 @@ end
 if ~isstruct(options) || ~isscalar(options)
     error('fit_htemtl:options', 'Expected a scalar options struct.');
 end
-allowed = {'lam','gamma','beta','hidden','depth','phi','max_iter','regression','wide','compact'};
+allowed = {'lam','gamma','beta','hidden','depth','phi','max_iter','regression','wide','compact','gtol'};
 keys = fieldnames(options);
 for i = 1:numel(keys)
     k = keys{i};
@@ -33,8 +34,8 @@ for i = 1:numel(keys)
         error('fit_htemtl:options', 'Unexpected option or value for %s.', k);
     end
 end
-if shared && isfield(options, 'wide') && options.wide
-    error('fit_htemtl:wide', 'The wide option is for cell inputs only.');
+if isfield(options, 'gtol') && (~shared || options.gtol < 0)
+    error('fit_htemtl:gtol', 'Use a nonnegative gtol with matrix inputs only.');
 end
 folder = tempname;
 [ok, msg] = mkdir(folder);

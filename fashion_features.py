@@ -50,21 +50,22 @@ def encode(raw):
     return np.vstack([_block(raw[i:i+128]) for i in range(0, len(raw), 128)])
 
 
-def project(train, other, d=128, temperature=10., *, whitening=0.):
+def _kernel(x, train, temperature):
+    # Include the exact norm even if a constant image has zero gradient.
+    q = (x*x).sum(1)[:, None]
+    k = x @ train.T
+    k -= .5 * (q + (train*train).sum(1))
+    k *= temperature
+    return np.exp(k, out=k)
+
+
+def _projection(train, d=128, temperature=10., *, whitening=0.):
     """Gaussian kernel PCA on unit descriptors, centered at training mean."""
     if (not 0 <= whitening <= .5 or not 0 < d < len(train)
             or not np.isfinite(temperature) or temperature <= 0):
         raise ValueError("Require a positive bandwidth, valid rank and whitening in [0, .5]")
 
-    def kernel(x):
-        # Include the exact norm even if a constant image has zero gradient.
-        q = (x*x).sum(1)[:, None]
-        k = x @ train.T
-        k -= .5 * (q + (train*train).sum(1))
-        k *= temperature
-        return np.exp(k, out=k)
-
-    gram = kernel(train)
+    gram = _kernel(train, train, temperature)
     mean = gram.mean(0)
     gram -= mean
     gram -= gram.mean(1, keepdims=True)
@@ -76,10 +77,16 @@ def project(train, other, d=128, temperature=10., *, whitening=0.):
         # Full whitening uses another inverse square root. Use a power
         # on training eigenvalues only, shared by train and unseen rows.
         basis /= eig**whitening
-    cross = kernel(other)
+    return gram @ basis, mean, basis
+
+
+def project(train, other, d=128, temperature=10., *, whitening=0.):
+    """Fit centered RBF kernel PCA on train and score independent rows."""
+    embedded, mean, basis = _projection(train, d, temperature, whitening=whitening)
+    cross = _kernel(other, train, temperature)
     cross -= mean
     cross -= cross.mean(1, keepdims=True)
-    return gram @ basis, cross @ basis
+    return embedded, cross @ basis
 
 
 def evaluate(folder, trials=10):

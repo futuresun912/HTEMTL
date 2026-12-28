@@ -34,18 +34,18 @@ def run(directory):
     wide = options.pop('wide', False)
     compact = options.pop('compact', wide)
     shared = x.dtype != object
+    setup = {"gtol": options.pop("gtol", 1.e-6)} if shared else {}
     if not shared:
         x, y = x.ravel(order='F'), y.ravel(order='F')
-    if shared:
-        if wide:
-            raise ValueError("The wide option is for cell inputs only")
-        tasks = SharedTasks(x, y, regression=options.pop('regression', False))
-        result = tasks.fit(compact=compact, **options)
-    elif wide:
-        from wide import WideTasks
+    if wide:
+        from wide import SharedWideTasks, WideTasks
         if not compact:
             raise ValueError("Wide fits always return factor maps")
-        result = WideTasks(x, y, regression=options.pop('regression', False)).fit(**options)
+        cls = SharedWideTasks if shared else WideTasks
+        result = cls(x, y, regression=options.pop('regression', False), **setup).fit(**options)
+    elif shared:
+        tasks = SharedTasks(x, y, regression=options.pop('regression', False), **setup)
+        result = tasks.fit(compact=compact, **options)
     else:
         result = fit(x, y, compact=compact, **options)
     out = dict(W=result.W, W1=result.W1, nit=result.nit, objective=result.objective,

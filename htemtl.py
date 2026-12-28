@@ -103,9 +103,9 @@ class _Loss:
         return value, grad
 
 
-def _minimize(f, x, max_iter):
+def _minimize(f, x, max_iter, *, gtol=1e-6):
     return minimize(f, x.ravel(), jac=True, method="L-BFGS-B",
-                    options=dict(maxiter=max_iter, ftol=1e-10, gtol=1e-6, maxcor=8))
+                    options=dict(maxiter=max_iter, ftol=1e-10, gtol=gtol, maxcor=8))
 
 
 def _ridge(loss, beta, max_iter):
@@ -119,7 +119,8 @@ def _ridge(loss, beta, max_iter):
         value, g = loss(x.reshape(loss.shape))
         return value + .5 * beta * (x @ x), g.ravel() + beta * x
 
-    return _minimize(fn, np.zeros(loss.shape), max_iter).x.reshape(loss.shape)
+    return _minimize(fn, np.zeros(loss.shape), max_iter,
+                     gtol=getattr(loss, "gtol", 1e-6)).x.reshape(loss.shape)
 
 
 class PreparedTasks:
@@ -146,7 +147,10 @@ class PreparedTasks:
 class _SharedLoss:
     """One design and one matrix product per forward or backward pass."""
 
-    def __init__(self, X, Y, regression):
+    def __init__(self, X, Y, regression, gtol=1e-6):
+        if not np.isscalar(gtol) or not np.isfinite(gtol) or gtol < 0:
+            raise ValueError("Use a finite nonnegative gradient tolerance")
+        self.gtol = gtol
         x, y = np.asarray(X, float), np.asarray(Y, float)
         if (x.ndim != 2 or y.ndim != 2 or not x.size or not y.size or len(x) != len(y)
                 or not np.isfinite(x).all() or not np.isfinite(y).all()):
@@ -197,9 +201,11 @@ class SharedTasks(PreparedTasks):
     Supports the same stl() and fit() calls as PreparedTasks. Caller
     changes to X or Y after preparation do not affect subsequent fits.
     For missing labels or different rows use PreparedTasks instead.
+    Set gtol=0 to disable the coordinate-dependent gradient cutoff while
+    retaining the relative function tolerance and iteration cap.
     """
-    def __init__(self, X, Y, regression=False):
-        self.loss = _SharedLoss(X, Y, regression)
+    def __init__(self, X, Y, regression=False, *, gtol=1e-6):
+        self.loss = _SharedLoss(X, Y, regression, gtol)
 
 
 def stl(X, y, beta=.01, regression=False, max_iter=80):
@@ -344,7 +350,7 @@ def _fit(loss, lam, gamma, beta, hidden, depth, phi, max_iter, init, compact):
     def fn(z):
         return _objective(z, loss, lam, gamma, beta, depth, phi, hidden)
 
-    result = _minimize(fn, x, max_iter)
+    result = _minimize(fn, x, max_iter, gtol=getattr(loss, "gtol", 1e-6))
     if not np.isfinite(result.fun):
         raise ArithmeticError("Non-finite objective")
     W, blocks = _unpack(result.x, loss.shape, depth, hidden)

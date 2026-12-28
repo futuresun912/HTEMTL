@@ -3,7 +3,7 @@ import numpy as np
 from scipy.linalg import cholesky, qr, solve_triangular
 from scipy.linalg.lapack import dpocon
 
-from htemtl import FactorMap, Model, _Loss, _fit, _prepare, _ridge
+from htemtl import FactorMap, Model, _Loss, _SharedLoss, _fit, _prepare, _ridge
 
 
 class _Regression:
@@ -43,7 +43,13 @@ class WideTasks:
         n = sum(sizes)
         if n >= xs[0].shape[1]:
             raise ValueError("Use PreparedTasks when sample count >= feature count")
-        x = np.vstack(xs)
+        r = self._coordinates(np.vstack(xs))
+        projected = np.split(r, np.cumsum(sizes)[:-1])
+        self._loss = (_Regression(projected, ys) if regression
+                      else _Loss(projected, ys, False))
+
+    def _coordinates(self, x):
+        """Factor an owned copy of the training design, never the caller's array."""
         # X = R Q.T with orthonormal Q. For well-conditioned row Grams
         # apply Q = X.T R^(-T) lazily, only to thin final factors.
         try:
@@ -57,9 +63,7 @@ class WideTasks:
             # Keep all n coordinates even for duplicate observations.
             self._basis, upper = qr(x.T, mode="economic", overwrite_a=True)
             self._triangular, r = None, upper.T
-        projected = np.split(r, np.cumsum(sizes)[:-1])
-        self._loss = (_Regression(projected, ys) if regression
-                      else _Loss(projected, ys, False))
+        return r
 
     def _lift(self, a):
         if self._triangular is not None and a.shape[1]:
@@ -90,3 +94,19 @@ class WideTasks:
         w = self._lift(m.W)
         w1 = w if depth == 1 else self._lift(m.W1)
         return Model(w, m.Z, maps, w1, m.objective, m.nit, m.converged)
+
+
+class SharedWideTasks(WideTasks):
+    """Use the row space of a single dense common design for every task.
+
+    X must have more columns than rows. Y is a complete n-by-T matrix.
+    The compact model and predictions are in original feature coordinates.
+    """
+    def __init__(self, X, Y, regression=False, *, gtol=1e-6):
+        x = np.array(X, dtype=float, copy=True, order="C")
+        y = np.asarray(Y, float)
+        if (x.ndim != 2 or not x.size or x.shape[1] <= len(x)
+                or y.ndim != 2 or not y.size or len(x) != len(y)
+                or not np.isfinite(x).all() or not np.isfinite(y).all()):
+            raise ValueError("Use finite aligned matrices X (n by d, n < d) and Y (n by T)")
+        self._loss = _SharedLoss(self._coordinates(x), y, regression, gtol)

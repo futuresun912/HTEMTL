@@ -33,6 +33,13 @@ separate = fit_htemtl({shared,shared,shared}, num2cell(labels,1), options);
 assert(norm(batched.W - separate.W, 'fro') < 1e-6);
 reg = fit_htemtl(shared, shared(:,2:3), struct('regression', true));
 assert(isequal(size(reg.W), [5, 2]) && isfinite(reg.objective));
+xx = U{1};
+yy = xx(:,1:3) > 0;
+options.gtol = 0;
+reference = fit_htemtl(xx, yy, options);
+options.wide = true;
+reduced = fit_htemtl(xx, yy, options);
+assert(reduced.compact && norm(reference.W - reduced.W, 'fro') < 1e-6);
 assert(strcmp(pwd, original) && strcmp(getenv('HTEMTL_MAT_DIR'), previous));
 disp('HTEMTL bridge checks passed.');
 end

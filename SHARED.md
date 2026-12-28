@@ -32,8 +32,9 @@ matrix product with Xᵀ for all gradients. It stores X and signed labels
 once. In regression, if n ≥ d, one Gram and one multi-output right hand
 side suffice. If d > n the initial ridge fit uses an n × n dual system
 and loss evaluation works on residuals. The original objectives, map
-updates, warm starts and stopping rules apply at each depth. The separate
-`wide` option in the bridge is specific to cell inputs.
+updates, warm starts and stopping rules apply at each depth. For d > n,
+[SharedWideTasks](SHARED_WIDE.md) also reduces the grouped fit to
+training coordinates. Use `wide=true` in the bridge for this mode.
 
 ## Paired checks on real multi-label data
 
