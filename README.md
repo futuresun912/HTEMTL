@@ -1,0 +1,256 @@
+# Grouped Multi-Task Learning with Hidden Tasks Enhancement
+
+An independent NumPy/SciPy implementation of HTEMTL and progressive HTEMTL
+(pHTEMTL), with a MATLAB/Octave entry point. It implements the nuclear-norm
+models in Eqs. (9) and (12) of [Jin et al., ECAI 2023](https://doi.org/10.3233/FAIA230392).
+The [authors' original MATLAB repository](https://github.com/jiachunjin/HTEMTL)
+is a useful reference for the loss, synthetic design and initialization.
+
+**Results at a glance.** Both models improve over matched single-task learning
+on School and synthetic data. All four School means improve over Table 1.
+On synthetic data, a separate warm-start extension improves error rates.
+The initializer itself is strong and the synthetic results do not isolate
+a benefit from the hidden matrix. Matched two-layer fits on CIFAR-10 and
+AwA2 reduce error with the hidden term in all ten splits per dataset.
+Extra depth helps on CIFAR-10 and hurts on AwA2.
+See [image and attribute experiments](IMAGES.md) for Fashion-MNIST,
+CIFAR-10 and AwA2, including sampling, limitations and data instructions.
+
+## Run
+
+Python 3.10+ is recommended. These commands use a POSIX shell.
+
+```sh
+python3 -m pip install -r requirements.txt
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python3 -m unittest -v
+python3 synthetic.py --trials 10 --refit --jobs 2
+python3 subspace.py --trials 20 --jobs 2
+python3 school.py /path/to/school.mat --trials 10
+python3 benchmark.py
+python3 training_benchmark.py
+```
+
+The experiment scripts regenerate the corresponding CSV files in the
+working directory. Omit `--refit` to run only the 200-example setting.
+School uses [MALSAR's school.mat](https://github.com/jiayuzhou/MALSAR/blob/master/data/school.mat)
+(Git blob `2420f5c1ac617bce7090d7a47d800641e72532f1`). No external data
+is needed for the synthetic experiments, unit tests or kernel benchmark.
+
+### Python
+
+```python
+from htemtl import fit, metrics
+from synthetic import synthetic
+
+train, validation, test, _ = synthetic(0)
+params = dict(lam=.15, gamma=.25, beta=.01)
+shallow = fit(*train, **params)
+deep = fit(*train, depth=2, phi=1., init=shallow, **params)
+print(metrics(*validation, deep.W))
+```
+
+Each task has a design matrix of shape (samples, features) and a label
+vector. The feature dimension must be shared. Binary labels may be 0/1
+or -1/+1. Use `regression=True` in both functions for squared loss and
+RMSE/MAE. Add a column of ones if you need a penalized intercept. The
+predictor for task t is `X[t] @ model.W[:, t]`. The fitted model exposes
+`W1`, all `Z` and `L` matrices, the final optimization objective, iteration
+count and the solver's convergence flag. Set `hidden=False` to enforce
+zero L at all layers.
+
+### MATLAB and GNU Octave
+
+Put this directory on your MATLAB/Octave path and make sure `python3`
+on the system path has the dependencies above. The bridge uses temporary
+MAT files and the same Python solver. Per-call process startup is excluded
+from the Python benchmark.
+
+```matlab
+test_bridge
+X = {randn(50,4), randn(35,4)};
+y = {sign(X{1}(:,1)), sign(X{2}(:,1))};
+model = fit_htemtl(X, y, struct('depth', 2, 'lam', .15, 'gamma', .25));
+scores = X{1} * model.W(:,1);
+```
+
+The interface was tested with GNU Octave 9.4.0. MATLAB itself was
+unavailable. This interface accepts a training set and an options struct.
+Use the validation data outside the solver to select hyperparameters.
+
+## Numerical method
+
+Each layer maps P to Q = PZ + LP. The predictor is the input to the final
+layer, W_m. We sum the mean logistic or half squared loss over tasks and
+use the paper's layer scales λ/φ^(k−1) and γ/φ^(k−1). The MATLAB reference
+script `func/init_pHTEMTL.m` multiplies by φ^(k−1). The two conventions
+coincide for φ = 1, used for the main synthetic and School runs.
+
+**Eliminate the terminal layer exactly.** For fixed W = U diag(s) Vᵀ, write
+Z in the right singular basis and L in the left singular basis. Dropping
+off-diagonal entries cannot increase either nuclear norm or the squared
+reconstruction error. The remaining scalar problems are
+
+```math
+\min_{q_i}\;\frac{\lambda}{2}s_i^2(1-q_i)^2+\gamma|q_i|,
+\qquad q_i=\max(0,1-\gamma/(\lambda s_i^2)).
+```
+
+Take q = 0 for zero singular values. Any nonnegative split of each q
+between Z and L attains the same minimum. We use equal shares when hidden
+tasks are enabled. With L = 0 we put the entire mass in Z. The envelope
+gradient is U diag(λ s (1−q)²) Vᵀ. During optimization an eigensolve on
+the smaller Gram matrix computes the value and gradient. Only final
+reconstruction needs the full thin SVD. **Consequently, exact profiling
+gives identical shallow predictors with and without L.** This is an
+identifiability property of the stated penalty. Alternating methods can
+take different optimization paths.
+
+**Earlier layers.** Write Z = ABᵀ and L = CDᵀ. We use the variational
+nuclear norm, e.g. the minimum of (‖A‖² + ‖B‖²)/2 over factorizations of Z.
+Width min(d, T) suffices. For a given input P, projecting Z onto the row
+space of P and L on the right onto the column space of P preserves Q and
+cannot increase the penalties. Reverse differentiation through the chain
+and L-BFGS jointly update W₁ and the factors. This changes the optimizer.
+At finite iterates the factor penalty may upper-bound the nuclear norm.
+The reported optimization objective includes this factor penalty.
+No global optimum is guaranteed. An iteration limit is also used for
+early stopping. A run reaching the cap can have `converged=False`.
+
+## Reproduction results
+
+These are new random splits. Original split IDs were unavailable. We
+report mean ± sample standard deviation across trials. ER pools errors
+over all test observations. ROC AUC averages per-task AUCs with half
+credit for ties. The reference `eval/evalAUC.m` uses the number of cell
+rows as its task count, so row-vector inputs can evaluate only the first
+task. We always use all tasks. The original evaluation orientation and
+random splits may affect comparability.
+
+### School
+
+The 139 tasks have 28 MALSAR features. Each of ten seeds (0–9) reserves
+the final quarter of a random within-task permutation for testing. The
+training size is floor(0.75 n). We select each model separately by mean
+RMSE in ten folds of the training partition and refit on that partition.
+Every fold uses only its fitting data to estimate means and scales.
+Centering uses 60% local and 40% pooled means, global feature scale
+with a 0.4 floor, a 0.4 constant column and pooled response scale.
+Errors are converted back to exam score units. The compact grids and
+40-step limits are in [school.py](school.py). All [trial records](school.csv)
+include the chosen settings and inner-fold RMSE.
+
+| Model | RMSE ↓ | Paper RMSE | MAE ↓ | Paper MAE |
+|---|---:|---:|---:|---:|
+| STL | 10.3051 ± 0.1266 | 10.3127 | 8.1484 ± 0.1139 | 8.1472 |
+| HTEMTL | 10.0953 ± 0.1190 | 10.1806 | 7.9981 ± 0.0940 | 8.0443 |
+| pHTEMTL | 10.1055 ± 0.1169 | 10.1769 | 8.0147 ± 0.0918 | 8.0370 |
+
+Both models beat STL on both metrics in every split. Additional depth
+does not improve the means. The rerun did not include the competing
+grouping algorithms from Table 1.
+
+### Synthetic classification
+
+Section 6.2 uses 150 features and four orthogonal subspaces of dimensions
+3, 4, 4 and 5, with 4, 5, 5 and 6 tasks. Each task gets independent
+200/100/100 train/validation/test samples and noise with standard deviation
+0.1. The search minimizes validation ER minus AUC over compact grids.
+No cluster IDs, ground-truth parameters or test scores enter selection.
+The following comparisons use the same 10 seeds (0–9) and 200 training
+examples per task.
+
+| Model | ER ↓ | AUC ↑ | Paper ER / AUC |
+|---|---:|---:|---:|
+| STL | 0.24075 ± 0.01427 | 0.84375 ± 0.01290 | 0.2392 / 0.8535 |
+| HTEMTL | 0.21140 ± 0.00787 | 0.87613 ± 0.01013 | 0.2076 / 0.8906 |
+| pHTEMTL | 0.21660 ± 0.00953 | 0.86985 ± 0.01068 | 0.2042 / 0.8868 |
+| Warm-start initializer only | 0.20110 ± 0.01244 | 0.88790 ± 0.01227 | — |
+| Warm-start HTEMTL | 0.20185 ± 0.01028 | 0.88488 ± 0.01175 | 0.2076 / 0.8906 |
+| Warm-start pHTEMTL | 0.20285 ± 0.01166 | 0.88192 ± 0.01237 | 0.2042 / 0.8868 |
+
+[Base runs](synthetic.csv) use a logistic STL start for HTEMTL and a
+shallow start for pHTEMTL. The optional 300-example rows combine training
+and validation after selection. Their ER/AUC means are 0.17235/0.91449
+and 0.17995/0.90752. These rows use extra data and are excluded from
+paper comparisons.
+
+**Warm-start extension.** [subspace.py](subspace.py) estimates signed
+task affinities from training-only ridge logistic coefficients. It
+thresholds the cosine matrix, clips its eigenvalues to obtain a stable
+precision matrix, then fits a graph-regularized logistic initializer.
+The final objectives remain Eqs. (9) and (12). Their fitting budgets are
+five shallow iterations and fourteen progressive iterations. Warm start
+and regularization choices use the validation set. Pilot choices used
+validation on distinct seeds 420–424. [Full records](subspace.csv)
+also include an extra ten seeds (10–19), which give ER/AUC of
+0.20330/0.88545 for HTEMTL and 0.20610/0.88312 for pHTEMTL. Across all
+20 seeds, these means are 0.20258/0.88516 and 0.20448/0.88252. The
+initializer alone gets 0.20133/0.88776. Most of the gain is already
+present at initialization. The extra trials place progressive ER slightly
+above its paper target overall. Both AUC targets remain unmet.
+
+**Group recovery and ablations.** We rank unordered task pairs by the
+symmetrized absolute affinity and measure ROC AUC against group membership.
+Diagonal entries are excluded. Over 20 warm-start runs, the exact
+STL low-rank representation projector has pair AUC 0.5 because full
+column rank makes it the identity. STL absolute cosine achieves 0.8626.
+The shallow Z achieves 0.9044. The first and second progressive Z matrices
+achieve 0.8888 and 0.8878. These results show group structure but do not
+establish improvement with depth. With matched hyperparameters and L = 0,
+shallow scores are identical, and progressive ER/AUC is 0.20420/0.88258.
+There is no consistent synthetic advantage from enabling L.
+
+## Efficiency and verification
+
+[Benchmark records](benchmark.csv) report the median of seven alternating
+CPU-time measurements, one BLAS thread, Python 3.12, NumPy 2.3.5 and SciPy
+1.17.0. Inputs are identical within each comparison. The explicit baseline
+reconstructs Z and L and evaluates both nuclear norms. The thin-SVD
+baseline uses the same scalar minimization as the Gram implementation.
+
+| Shape d × T | Gram vs thin SVD | Gram vs explicit terminal value and gradient |
+|---|---:|---:|
+| 150 × 20 | 1.51× | 14.97× |
+| 467 × 85 | 2.23× | 25.51× |
+| 28 × 139 | 2.10× | 8.27× |
+
+Batched logistic loss and gradient were 1.45× faster than the task loop
+on the synthetic shape. The largest absolute numerical difference was
+below 2 × 10⁻¹⁵. These are kernel timings.
+
+[Complete fitting benchmark](training_benchmark.csv) compares the same
+Python optimizer and stopping budget against a per-task logistic loop
+with the thin-SVD envelope. Each run includes pretraining and excludes
+data generation, search and scoring. Synthetic seed 0, 40 iterations
+per stage, one warm-up and 15 alternating repetitions per variant gave
+the following median process CPU times.
+
+| Model | Reference | Optimized | Speedup |
+|---|---:|---:|---:|
+| HTEMTL | 184.0 ms | 141.5 ms | 1.30× |
+| pHTEMTL | 343.6 ms | 292.4 ms | 1.18× |
+
+Test ER and AUC were unchanged. Maximum absolute weight difference was
+below 1.1 × 10⁻¹². Shared CPU contention affects timings. A shorter
+five-repeat pilot ranged from 0.90× for pHTEMTL to 3.05× for HTEMTL.
+No speed ratio against the original MATLAB package has been measured.
+Tests cover dense equivalence, finite differences through depth three,
+regression, fold isolation, hidden ablations, metric ties and the
+planted group structure.
+
+## Citation
+
+```bibtex
+@inproceedings{jin2023grouped,
+  author    = {Jiachun Jin and Jiankun Wang and Lu Sun and Jie Zheng and Mineichi Kudo},
+  title     = {Grouped Multi-Task Learning with Hidden Tasks Enhancement},
+  booktitle = {ECAI 2023, 26th European Conference on Artificial Intelligence},
+  series    = {Frontiers in Artificial Intelligence and Applications},
+  volume    = {372},
+  pages     = {1164--1171},
+  publisher = {IOS Press},
+  year      = {2023},
+  doi       = {10.3233/FAIA230392}
+}
+```

@@ -1,0 +1,261 @@
+"""Nuclear-norm HTEMTL and pHTEMTL, Eqs. (9) and (12) of Jin et al. (2023).
+
+X and y are sequences of samples-by-features arrays and label vectors, one
+pair per task. Loss is a sum of per-task means. No intercept is added.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.optimize import minimize
+from scipy.special import expit
+from scipy.stats import rankdata
+
+
+@dataclass(frozen=True)
+class Model:
+    W: np.ndarray          # W_m, the predictor
+    Z: tuple
+    L: tuple
+    W1: np.ndarray
+    objective: float
+    nit: int
+    converged: bool
+
+
+def _prepare(X, y, regression):
+    if len(X) != len(y) or not len(X):
+        raise ValueError("Provide one X and one y per task")
+    xs = [np.asarray(a, dtype=float) for a in X]
+    ys = [np.asarray(b, dtype=float).reshape(-1) for b in y]
+    d = xs[0].shape[-1] if xs[0].ndim == 2 else 0
+    for i, (a, b) in enumerate(zip(xs, ys)):
+        if (not d or not len(b) or a.shape != (len(b), d)
+                or not np.isfinite(a).all() or not np.isfinite(b).all()):
+            raise ValueError(f"Invalid observations for task {i}")
+        if not regression:
+            if not (np.isin(b, [0, 1]).all() or np.isin(b, [-1, 1]).all()):
+                raise ValueError("Use binary labels 0/1 or -1/+1")
+            ys[i] = np.where(b > 0, 1., -1.)
+    return xs, ys
+
+
+class _Loss:
+    """Fast batched classification and sufficient statistics for regression."""
+
+    def __init__(self, X, y, regression):
+        xs, ys = _prepare(X, y, regression)
+        self.shape = xs[0].shape[1], len(xs)
+        self.regression = regression
+        if regression:
+            self.gram = np.stack([a.T @ a / len(b) for a, b in zip(xs, ys)])
+            self.xy = np.stack([a.T @ b / len(b) for a, b in zip(xs, ys)]).T
+            self.const = sum((b @ b) / len(b) for b in ys) * .5
+        else:
+            # Group equal sample counts. No padding for imbalanced tasks.
+            groups = {}
+            for i, b in enumerate(ys):
+                groups.setdefault(len(b), []).append(i)
+            self.batches = []
+            for n, idx in groups.items():
+                signed = np.stack([xs[i] * (-ys[i][:, None]) for i in idx])
+                self.batches.append((np.asarray(idx), signed, n))
+
+    def __call__(self, W):
+        if self.regression:
+            gw = (self.gram @ W.T[..., None])[..., 0].T
+            return self.const + np.sum(W * (.5 * gw - self.xy)), gw - self.xy
+        value = 0.
+        grad = np.empty_like(W)
+        for idx, A, n in self.batches:
+            z = A @ W[:, idx].T[..., None]
+            value += np.logaddexp(0., z).sum() / n
+            grad[:, idx] = (A.transpose(0, 2, 1) @ expit(z))[..., 0].T / n
+        return value, grad
+
+
+def _minimize(f, x, max_iter):
+    return minimize(f, x.ravel(), jac=True, method="L-BFGS-B",
+                    options=dict(maxiter=max_iter, ftol=1e-10, gtol=1e-6, maxcor=8))
+
+
+def _ridge(loss, beta, max_iter):
+    if loss.regression:
+        A = loss.gram + beta * np.eye(loss.shape[0])
+        return np.linalg.solve(A, loss.xy.T[..., None])[..., 0].T
+
+    def fn(x):
+        value, g = loss(x.reshape(loss.shape))
+        return value + .5 * beta * (x @ x), g.ravel() + beta * x
+
+    return _minimize(fn, np.zeros(loss.shape), max_iter).x.reshape(loss.shape)
+
+
+def stl(X, y, beta=.01, regression=False, max_iter=80):
+    """Return independent logistic/ridge weights for warm starts and baselines."""
+    if not np.isfinite(beta) or beta <= 0:
+        raise ValueError("beta must be positive")
+    return _ridge(_Loss(X, y, regression), beta, max_iter)
+
+
+def _profile(W, lam, gamma):
+    """Terminal HTE objective, envelope gradient and optimal spectral shrinkage."""
+    u, s, vt = np.linalg.svd(W, full_matrices=False)
+    residual = (gamma / lam) / np.maximum(s*s, gamma / lam)
+    q = 1. - residual
+    value = .5 * lam * np.sum((s * residual)**2) + gamma * q.sum()
+    grad = (u * (lam * s * residual**2)) @ vt
+    return value, grad, u, vt.T, q
+
+
+def _envelope(W, lam, gamma):
+    """Use the smaller Gram matrix. Inactive directions need no eigenvectors."""
+    X = W if len(W) >= W.shape[1] else W.T
+    sq, v = np.linalg.eigh(X.T @ X)
+    threshold = gamma / lam
+    active = sq > threshold
+    residual = threshold / np.maximum(sq, threshold)
+    value = .5 * lam * np.dot(sq, residual**2) + gamma * (1. - residual).sum()
+    basis = v[:, active]
+    grad = lam * (X + ((X @ basis) * (residual[active]**2 - 1.)) @ basis.T)
+    return value, grad if X is W else grad.T
+
+
+def _terminal(W, lam, gamma, hidden):
+    _, _, u, v, q = _profile(W, lam, gamma)
+    share = .5 if hidden else 0.
+    return (v * ((1. - share) * q)) @ v.T, (u * (share * q)) @ u.T
+
+
+def _unpack(x, shape, depth, hidden):
+    d, t = shape
+    r = min(d, t)
+    W = x[:d*t].reshape(d, t)
+    offset = d*t
+    blocks = []
+    for _ in range(depth - 1):
+        factors = []
+        for n in ([t, t, d, d] if hidden else [t, t]):
+            factors.append(x[offset:offset+n*r].reshape(n, r))
+            offset += n*r
+        blocks.append(factors)
+    return W, blocks
+
+
+def _initial(shallow, depth, hidden):
+    # Rebalance PSD factors and seed null directions in the thin SVD basis.
+    # Two zero columns in A and B would be a stationary point of AB'.
+    W = shallow.W
+    u, _, vt = np.linalg.svd(W, full_matrices=False)
+    parts = [W.ravel()]
+    for _ in range(depth - 1):
+        for basis, M in [(vt.T, shallow.Z[0]), (u, shallow.L[0])][:2 if hidden else 1]:
+            weights = np.sum(basis * (M @ basis), axis=0)
+            init = basis * np.sqrt(np.maximum(weights, 1.e-4))
+            parts.extend([init.ravel(), init.ravel()])
+    return np.concatenate(parts)
+
+
+def _chain(W, blocks):
+    values = [W]
+    for block in blocks:
+        A, B = block[:2]
+        next_W = (W @ A) @ B.T
+        if len(block) == 4:
+            C, D = block[2:]
+            next_W += C @ (D.T @ W)
+        values.append(next_W)
+        W = next_W
+    return values
+
+
+def _objective(x, loss, lam, gamma, beta, depth, phi, hidden):
+    W, blocks = _unpack(x, loss.shape, depth, hidden)
+    values = _chain(W, blocks)
+    pred = values[-1]
+    value, g = loss(pred)
+    last, dlast = _envelope(pred, lam / phi**(depth-1), gamma / phi**(depth-1))
+    g += dlast
+    value += last + .5 * beta * np.sum(W**2)
+    grads = [None] * len(blocks)
+    for i in reversed(range(len(blocks))):
+        P, Q = values[i:i+2]
+        a, b = lam / phi**i, gamma / phi**i
+        r = P - Q
+        value += .5 * a * np.sum(r*r) + .5 * b * sum(np.sum(f*f) for f in blocks[i])
+        h = g - a*r
+        A, B = blocks[i][:2]
+        # Differentiate Q = (P A) B' + C (D' P) through both products.
+        block_grad = [P.T @ (h @ B) + b*A, h.T @ (P @ A) + b*B]
+        g = a*r + (h @ B) @ A.T
+        if hidden:
+            C, D = blocks[i][2:]
+            block_grad.extend([h @ (P.T @ D) + b*C, P @ (h.T @ C) + b*D])
+            g += D @ (C.T @ h)
+        grads[i] = block_grad
+    flat = [(g + beta*W).ravel()] + [v.ravel() for group in grads for v in group]
+    return value, np.concatenate(flat)
+
+
+def fit(X, y, lam=.1, gamma=.01, beta=.01, hidden=True, depth=1,
+        phi=1., max_iter=80, init=None, regression=False):
+    """Fit Eq. (9) at depth one or Eq. (12) at any larger depth.
+
+    Optional init is a d-by-T matrix for depth one or a shallow Model for
+    deeper fits. Use corresponding hyperparameters and hidden setting for
+    pretraining. Prediction always uses W_m. No validation/test data required.
+    """
+    if (not isinstance(depth, (int, np.integer)) or depth < 1 or max_iter < 1
+            or any(not np.isfinite(p) or p <= 0 for p in (lam, gamma, beta, phi))):
+        raise ValueError("Use positive hyperparameters, depth and iteration limit")
+    loss = _Loss(X, y, regression)
+    if depth == 1:
+        x = _ridge(loss, beta, max_iter) if init is None else np.asarray(init, float)
+        if x.shape != loss.shape or not np.isfinite(x).all():
+            raise ValueError("Invalid initial weights")
+    else:
+        if init is None:
+            init = fit(X, y, lam, gamma, beta, hidden, max_iter=max_iter,
+                       regression=regression)
+        if not isinstance(init, Model) or len(init.Z) != 1 or init.W.shape != loss.shape:
+            raise ValueError("Use a fitted shallow model as the progressive warm start")
+        x = _initial(init, depth, hidden)
+
+    def fn(z):
+        return _objective(z, loss, lam, gamma, beta, depth, phi, hidden)
+
+    result = _minimize(fn, x, max_iter)
+    if not np.isfinite(result.fun):
+        raise ArithmeticError("Non-finite objective")
+    W, blocks = _unpack(result.x, loss.shape, depth, hidden)
+    pred = _chain(W, blocks)[-1]
+    Z, L = [], []
+    for block in blocks:
+        Z.append(block[0] @ block[1].T)
+        L.append(block[2] @ block[3].T if hidden else np.zeros((len(W), len(W))))
+    scale = phi**(depth-1)
+    z, l = _terminal(pred, lam / scale, gamma / scale, hidden)
+    Z.append(z)
+    L.append(l)
+    return Model(pred, tuple(Z), tuple(L), W, float(result.fun), result.nit,
+                 bool(result.success))
+
+
+def metrics(X, y, W, regression=False):
+    """Pooled ER and macro ROC AUC, or pooled RMSE and MAE."""
+    xs, ys = _prepare(X, y, regression)
+    if W.shape != (xs[0].shape[1], len(xs)):
+        raise ValueError("Invalid weight shape")
+    scores = [a @ w for a, w in zip(xs, W.T)]
+    if regression:
+        err = np.concatenate(scores) - np.concatenate(ys)
+        return np.sqrt(np.mean(err**2)), np.mean(np.abs(err))
+    errors = sum(np.sum((s >= 0) != (b > 0)) for s, b in zip(scores, ys))
+    auc = []
+    for s, b in zip(scores, ys):
+        npos = int((b > 0).sum())
+        nneg = len(b) - npos
+        if not npos or not nneg:
+            raise ValueError("AUC requires both classes per evaluation task")
+        ranks = rankdata(s)
+        auc.append((ranks[b > 0].sum() - .5*npos*(npos+1)) / (npos*nneg))
+    return errors / sum(map(len, ys)), np.mean(auc)
