@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from scipy.io import loadmat, savemat
 
-from htemtl import SharedTasks, fit
+from htemtl import FactorMap, SharedTasks, _prepare, fit
 
 
 def cells(values):
@@ -37,7 +37,30 @@ def run(directory):
     setup = {"gtol": options.pop("gtol", 1.e-6)} if shared else {}
     if not shared:
         x, y = x.ravel(order='F'), y.ravel(order='F')
-    if wide:
+    extra = {}
+    method = str(data['method'].item()) if 'method' in data else 'default'
+    if method not in ('default', 'bilateral', 'school'):
+        raise ValueError("Unknown method")
+    if method != 'default':
+        if shared or wide or any(np.iscomplexobj(a) for a in (*x, *y)):
+            raise ValueError("Expected real, separate task arrays")
+        compact = True
+        if method == 'school':
+            from school_rank_one import fit_school
+            result, slopes, intercepts = fit_school(x, y, **options)
+            extra.update(slopes=slopes, intercepts=intercepts)
+        else:
+            from bilateral import prepare, fit as transfer
+            xs, ys = _prepare(x, y, regression=False)
+            if len(set(map(len, xs))) != 1:
+                raise ValueError("Bilateral initialization needs balanced tasks")
+            if 'max_iter' in options:
+                options['steps'] = options.pop('max_iter')
+            prepared = prepare((np.stack(xs), np.stack(ys)))
+            result, trace, proposal, fraction = transfer(*prepared, **options)
+            extra.update(history=trace, proposed_cost=proposal.cost,
+                         lower_bound=proposal.bound, fraction=fraction)
+    elif wide:
         from wide import SharedWideTasks, WideTasks
         if not compact:
             raise ValueError("Wide fits always return factor maps")
@@ -49,9 +72,11 @@ def run(directory):
     else:
         result = fit(x, y, compact=compact, **options)
     out = dict(W=result.W, W1=result.W1, nit=result.nit, objective=result.objective,
-               converged=result.converged, compact=compact)
+               converged=result.converged, compact=compact, **extra)
     for key, maps in [('Z', result.Z), ('L', result.L)]:
         if compact:
+            maps = [a if isinstance(a, FactorMap) else FactorMap(a, np.eye(len(a)))
+                    for a in maps]
             out[key + '_left'] = cells([a.left for a in maps])
             out[key + '_right'] = cells([a.right for a in maps])
         else:

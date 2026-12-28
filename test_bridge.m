@@ -42,4 +42,19 @@ reduced = fit_htemtl(xx, yy, options);
 assert(reduced.compact && norm(reference.W - reduced.W, 'fro') < 1e-6);
 assert(strcmp(pwd, original) && strcmp(getenv('HTEMTL_MAT_DIR'), previous));
 disp('HTEMTL bridge checks passed.');
+% Weighted one-direction regression also returns coefficients in raw units.
+school = fit_htemtl(X, y, struct('power', .5), 'school');
+assert(school.compact && numel(school.L_left) == 2);
+assert(isequal(size(school.slopes), [5,3]) && numel(school.intercepts) == 3);
+assert(all(isfinite(X{1} * school.slopes(:,1) + school.intercepts(1))));
+sample = {randn(50,9),randn(50,9),randn(50,9)};
+labels = cellfun(@(a) a(:,3) > 0, sample, 'UniformOutput', false);
+transfer = fit_htemtl(sample, labels, struct('max_iter', 2), 'bilateral');
+assert(transfer.compact && all(diff(transfer.history) < 0));
+assert(transfer.lower_bound <= transfer.proposed_cost + 1e-9);
+w = (transfer.W1*transfer.Z_left{1})*transfer.Z_right{1}' ...
+    + transfer.L_left{1}*(transfer.L_right{1}'*transfer.W1);
+assert(norm(w-transfer.W,'fro') < 1e-9);
+assert(strcmp(pwd, original) && strcmp(getenv('HTEMTL_MAT_DIR'), previous));
+disp('School and bilateral bridge checks passed.');
 end

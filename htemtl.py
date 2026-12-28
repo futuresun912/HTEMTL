@@ -3,6 +3,7 @@
 X and y are sequences of samples-by-features arrays and label vectors, one
 pair per task. Loss is a sum of per-task means. No intercept is added.
 """
+from copy import copy
 from dataclasses import dataclass
 
 import numpy as np
@@ -79,7 +80,8 @@ class _Loss:
         if regression:
             self.gram = np.stack([a.T @ a / len(b) for a, b in zip(xs, ys)])
             self.xy = np.stack([a.T @ b / len(b) for a, b in zip(xs, ys)]).T
-            self.const = sum((b @ b) / len(b) for b in ys) * .5
+            self.yy = np.array([(b @ b) / len(b) for b in ys])
+            self.const = sum(self.yy) * .5
         else:
             # Group equal sample counts. No padding for imbalanced tasks.
             groups = {}
@@ -131,6 +133,33 @@ class PreparedTasks:
     """
     def __init__(self, X, y, regression=False):
         self.loss = _Loss(X, y, regression)
+
+    def reweighted(self, weights):
+        """Copy per-task regression statistics with positive loss multipliers.
+
+        The result is equivalent to multiplying each task's design and
+        response by sqrt(weight). Weights are relative to the current
+        object, with no implicit normalization or change to penalties.
+        """
+        loss = self.loss
+        if not isinstance(loss, _Loss) or not loss.regression:
+            raise ValueError("Use separate regression tasks for reweighting")
+        if np.iscomplexobj(weights):
+            raise ValueError("Expected real weights")
+        w = np.asarray(weights, dtype=float)
+        if w.shape != (loss.shape[1],) or not np.isfinite(w).all() or (w <= 0).any():
+            raise ValueError("Expected one finite positive weight per task")
+        result = copy(self)
+        result.loss = out = copy(loss)
+        with np.errstate(over="ignore", invalid="ignore"):
+            out.gram = loss.gram * w[:, None, None]
+            out.xy = loss.xy * w
+            out.yy = loss.yy * w
+            out.const = sum(out.yy) * .5
+        if not (np.isfinite(out.gram).all() and np.isfinite(out.xy).all()
+                and np.isfinite(out.const)):
+            raise ValueError("Nonfinite weighted statistics. Rescale the input.")
+        return result
 
     def stl(self, beta=.01, max_iter=80):
         """Return independent logistic/ridge weights for these tasks."""

@@ -1,4 +1,4 @@
-function model = fit_htemtl(X, y, options)
+function model = fit_htemtl(X, y, options, method)
 %FIT_HTEMTL Fit the Python solver from MATLAB or GNU Octave via MAT files.
 %   MODEL = FIT_HTEMTL(X, Y, OPTIONS) takes cell arrays of task designs
 %   (examples by features) and label vectors, plus an optional scalar struct.
@@ -11,8 +11,20 @@ function model = fit_htemtl(X, y, options)
 %   With wide=true use more features than rows of a shared X, or more
 %   features than total rows in cell inputs. Implies compact.
 %   Requires Python with NumPy and SciPy on PATH.
+%   Optional method 'bilateral' takes balanced Gaussian classification
+%   task cells. 'school' fits weighted rank-one regression on task cells.
+%   Both return compact depth-two maps and accept lam, gamma, beta,
+%   hidden and max_iter. For bilateral, max_iter counts base updates.
+%   School option power in [0,1] defaults to .5. Score raw inputs via
+%   Xnew * model.slopes(:,j) + model.intercepts(j) for school j.
 if nargin < 3
     options = struct();
+end
+if nargin < 4
+    method = 'default';
+end
+if ~ischar(method) || ~isrow(method) || ~any(strcmp(method, {'default','bilateral','school'}))
+    error('fit_htemtl:method', 'Expected default, bilateral or school.');
 end
 cells = iscell(X) && iscell(y) && numel(X) == numel(y);
 shared = isnumeric(X) && (isnumeric(y) || islogical(y)) && ...
@@ -25,6 +37,15 @@ if ~isstruct(options) || ~isscalar(options)
     error('fit_htemtl:options', 'Expected a scalar options struct.');
 end
 allowed = {'lam','gamma','beta','hidden','depth','phi','max_iter','regression','wide','compact','gtol'};
+if ~strcmp(method,'default')
+    if ~cells
+        error('fit_htemtl:data', 'The selected method requires task cells.');
+    end
+    allowed = {'lam','gamma','beta','hidden','max_iter'};
+    if strcmp(method,'school')
+        allowed{end+1} = 'power';
+    end
+end
 keys = fieldnames(options);
 for i = 1:numel(keys)
     k = keys{i};
@@ -45,7 +66,7 @@ end
 original = pwd;
 previous = getenv('HTEMTL_MAT_DIR');
 cleanup = onCleanup(@() restore_state(original, previous, folder));
-save(fullfile(folder,'input.mat'), 'X', 'y', 'options', '-v7');
+save(fullfile(folder,'input.mat'), 'X', 'y', 'options', 'method', '-v7');
 % No data-dependent paths or option values enter the command string.
 setenv('HTEMTL_MAT_DIR', folder);
 cd(fileparts(mfilename('fullpath')));

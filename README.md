@@ -12,10 +12,11 @@ is a useful reference for the loss, synthetic design and initialization.
 
 | Question | Code and experiments | Main observation |
 |---|---|---|
-| What does the hidden map add? | [Spectral pairing](SPECTRAL_PAIR.md) | On 40 synthetic problems, the same predictions use mean base rank 10.5 with hidden maps versus 20 without. The refitted models have nearly identical predictive accuracy without a rank constraint. |
+| When does the hidden map help? | [Bilateral transfer](BILATERAL.md) | Starting from the same independent base, transfer with a hidden map improves AUC in 48/48 draws. A direct restart from the joint proposal closes this gap. |
+| Can we lower base rank? | [Spectral pairing](SPECTRAL_PAIR.md) | On 40 synthetic problems, the same predictions use mean base rank 10.5 with hidden maps versus 20 without. |
 | Can we improve CIFAR-10? | [Signed gradients](CIFAR_SIGNED.md) | On ten paired draws progressive ER falls from .14203 to .11848 and AUC rises from .92347 to .94185. Preprocessing costs more. |
 | Can we speed up Fashion-MNIST? | [Faster encoder](FASHION_FAST.md) | Ten runs including one-time encoding use 32% less CPU. All 360,000 test scores match. |
-| What about regression? | [Centered School fits](SCHOOL_CENTERED.md) and [partial pooling](SCHOOL_OFFSETS.md) | The centered progressive fit reaches RMSE 10.00179. Shrinkage helps some smaller schools. |
+| What about regression? | [One-direction School fit](SCHOOL_RANK_ONE.md) | On 12 paired splits the optional weighted fit reaches 9.99016 RMSE and 7.91049 MAE. It takes 38% less CPU including shared preparation. |
 
 With the extra constraint rank(W₁) ≤ 10, the hidden map improves
 predictive AUC in all 30 synthetic comparisons. The paper does not
@@ -34,6 +35,10 @@ controls, validation choices and exact reproduction commands.
 - Use [spectral_pair.fit](spectral_pair.py) for an optional depth-two
   fit that starts from an output predictor. The ordinary solver and
   its defaults are unchanged.
+- Use [bilateral.fit](BILATERAL.md) for a transfer between two
+  training-derived predictors. Use [fit_school](SCHOOL_RANK_ONE.md)
+  for centered regression with one common direction and school-specific
+  loadings. Both are available from Python and MATLAB/Octave.
 
 [Earlier experiments](EXPERIMENTS.md)
 
@@ -47,6 +52,7 @@ optimization schedules.
 
 | Data and protocol | HTEMTL | pHTEMTL | Main control |
 |---|---|---|---|
+| [Synthetic, bilateral transfer, seeds 9100–9147](BILATERAL.md) | — | .18574 / .89932 | L = 0, .20130 / .88548 from the same base or .18570 / .89931 with a direct restart |
 | [Synthetic, spectral pairing, seeds 810–849](SPECTRAL_PAIR.md) | .18560 / .89844 | .18560 / .89844 | pHTEMTL L = 0, .18560 / .89844 |
 | [Synthetic, independent start, seeds 60–79](TASK_UPDATES.md) | .20040 / .88792 | .20028 / .88801 | pHTEMTL L = 0, .20363 / .88289 |
 | [Synthetic, posterior start, seeds 60–79](TASK_UPDATES.md) | .19243 / .89556 | .19255 / .89521 | Initializer alone .19230 / .89578 |
@@ -137,6 +143,13 @@ X = {randn(50,4), randn(35,4)};
 y = {sign(X{1}(:,1)), sign(X{2}(:,1))};
 model = fit_htemtl(X, y, struct('depth', 2, 'lam', .15, 'gamma', .25));
 scores = X{1} * model.W(:,1);
+% Two balanced Gaussian tasks for the optional two-sided transfer
+U = {randn(100,12), randn(100,12)};
+binary = {U{1}(:,1)>0, U{2}(:,1)>0};
+transfer = fit_htemtl(U, binary, struct(), 'bilateral');
+% For school-specific regression, W is in transformed coordinates
+school = fit_htemtl(X, {X{1}(:,1), X{2}(:,1)}, struct('power', .5), 'school');
+raw_scores = X{1} * school.slopes(:,1) + school.intercepts(1);
 % A single design with two target columns
 shared = fit_htemtl(X{1}, X{1}(:,1:2) > 0, struct('compact', true));
 % A wide design shared by three tasks

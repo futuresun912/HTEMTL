@@ -28,6 +28,7 @@ class WithinSchool:
             raise ValueError("Expected a positive finite scale floor")
         xs, ys = _prepare(x, y, regression=True)
         sizes = np.array(list(map(len, xs)))
+        self.sizes = sizes
         index = np.r_[0, sizes.cumsum()[:-1]]
         a, b = np.vstack(xs), np.concatenate(ys)
         self.xmean = np.add.reduceat(a, index, axis=0) / sizes[:, None]
@@ -54,6 +55,13 @@ class WithinSchool:
         # Reference model with one common slope and separate school intercepts.
         self.gram = a.T @ a / len(a)
         self.xy = a.T @ b / len(a)
+
+    def reweighted(self, power=.5):
+        """Reuse the centered fold for task weights proportional to n**power."""
+        if not np.isscalar(power) or not np.isfinite(power) or not 0. <= power <= 1.:
+            raise ValueError("Expected a power between zero and one")
+        weights = self.sizes**float(power)
+        return self.tasks.reweighted(weights / weights.mean())
 
     def raw_parameters(self, weights):
         if weights.shape != self.tasks.loss.shape:
