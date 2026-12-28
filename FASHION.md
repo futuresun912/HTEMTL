@@ -126,3 +126,70 @@ supervised features nearly ties HTEMTL and beats pHTEMTL on average.
 The gain can therefore be explained by the shared class information and
 the feature transform. The results do not establish a separate benefit
 from grouping or hidden tasks in this setting.
+
+## Partial whitening without pooled labels
+
+This additional experiment uses the same fixed gradient histograms and
+900 disjoint training examples per draw. The representation only sees
+image pixels. No pair identities, binary labels, shared class labels,
+validation rows or test rows enter its fit. Supervised learning starts
+after projection. This changes the paper's pixel representation and
+remains separate from the higher-scoring supervised transfer experiment.
+
+### Protocol
+
+Build a Gaussian kernel with exponent −7 times half the squared distance
+between unit descriptors. Center on training rows and retain the largest
+128 eigenvalues. For each eigenvalue s, divide the corresponding KPCA
+coordinate by s^0.48. Ordinary KPCA uses power zero. A power of .5
+would whiten fully. For each binary task center at its training mean,
+divide by its training RMS and add the usual intercept.
+
+Preliminary training-pool pilots explored bandwidth, whitening and
+row normalization. [The final training-only comparison](fashion_whiten_dev.csv)
+used seeds 2394–2396 with 44,000 potential training images and a
+separate 16,000-image validation pool, all from the official training
+file. We fixed the highest mean validation AUC configuration separately
+for each method. Both selected the same representation. For HTEMTL the
+penalties (λ, γ, β) are (.3, .3, .01), for pHTEMTL (.1, .1, .1).
+Each stage has a 50-iteration cap. The L = 0 control matches the full
+progressive model's penalties and initial predictor. The extra pretrain
+row is the actual shallow start of the progressive fit, which uses
+different penalties than the standalone shallow model. STL chooses
+β from {.01, .1, 1, 10} by validation ER minus AUC. The common starting
+weights of the grouped models use β = .1.
+
+### Results
+
+Mean held-out ER / macro AUC from [all 100 measurements](fashion_whiten.csv).
+The two ten-draw panels can reuse images. The first shares the earlier
+sampling IDs. The second is an additional split check.
+
+| Model | Seeds 0–9 | Seeds 60–69 |
+|---|---|---|
+| STL | .11368 / .96539 | .11023 / .96679 |
+| HTEMTL | .03590 / .98890 | .03598 / .98920 |
+| Shallow pretraining for pHTEMTL | .05780 / .98365 | .05428 / .98469 |
+| pHTEMTL | .03514 / .98943 | .03479 / .99022 |
+| pHTEMTL, L = 0 | .03513 / .98943 | .03478 / .99022 |
+
+Compared with the earlier unsupervised gradient pipeline on seeds 0–9,
+each grouped model improves both metrics in all ten pairs. This change
+covers both scaling and hyperparameters. STL gets worse, so comparing
+against the earlier, stronger STL (.06124 / .98194) is also important.
+HTEMTL now exceeds the .9865 paper AUC. pHTEMTL is still short of
+.9905 by .00107 on the paired draws and .00028 on the additional draws.
+The tiny difference between the two progressive arms gives no stable
+evidence for a hidden-map advantage on these features.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python fashion_whiten.py data/fashion --development -o rerun_grid.csv
+python fashion_whiten.py data/fashion -o rerun_whiten.csv
+```
+
+The two CPU columns repeat the shared cost per seed. Feature time
+excludes the fixed, once-only encoding of the official test images.
+Fitting time includes all five arms and STL selection, excluding test
+scoring. The two experiments do not use the official test file for
+training or preprocessing statistics.

@@ -16,19 +16,27 @@ optimization schedules.
 
 | Data and protocol | HTEMTL | pHTEMTL | Main control |
 |---|---|---|---|
-| [Synthetic, 20 fresh trials](REFINE.md) | .18900 / .89753 | .18943 / .89745 | Initializer alone .18798 / .89803 |
+| [Synthetic, independent start, seeds 60–79](TASK_UPDATES.md) | .20040 / .88792 | .20028 / .88801 | pHTEMTL L = 0, .20363 / .88289 |
+| [Synthetic, posterior start, seeds 60–79](TASK_UPDATES.md) | .19243 / .89556 | .19255 / .89521 | Initializer alone .19230 / .89578 |
+| [Synthetic, posterior start, seeds 20–39](REFINE.md) | .18900 / .89753 | .18943 / .89745 | Initializer alone .18798 / .89803 |
 | [Fashion-MNIST, gradient features and KPCA](FASHION.md) | .04706 / .98556 | .04533 / .98564 | STL .06124 / .98194 |
+| [Fashion-MNIST, partial whitening](FASHION.md#partial-whitening-without-pooled-labels) | .03590 / .98890 | .03514 / .98943 | Same-feature STL .11368 / .96539 |
 | [Fashion-MNIST, supervised transfer](FASHION.md#supervised-transfer-results) | .02884 / .99253 | .02931 / .99194 | Direct pooled KRR .02453 / .99343 |
 | [CIFAR-10, descriptors](IMAGES.md) | .14442 / .92213 | .14213 / .92409 | STL .16021 / .90781 |
 | [AwA2, attribute tasks](IMAGES.md) | .11006 / .94739 | .11962 / .93987 | See matched hidden-term ablations |
 
-Both methods clear both reference means on the 20 new synthetic problems.
-On the first ten problems the revised shallow AUC is .890573, just below
-.8906 before rounding. The Gaussian-design initializer supplies most of
-the signal. On Fashion-MNIST, reaching the AUC references uses shared
-class identities across all 900 training examples. The direct classifier
-is stronger. These comparisons cannot establish that the hidden term or
-additional layers are responsible for the gains. In matched two-layer
+The [independent-start update](TASK_UPDATES.md) tests the hidden map
+under a fixed training budget. Enabling L improves pHTEMTL AUC on 19
+of 20 synthetic problems. Starting that same update at the posterior
+weights reverses the advantage. The earlier posterior pipeline remains
+stronger for prediction. It clears the reference means on seeds 20–39
+and 60–79. On seeds 0–9 the revised shallow AUC is .890573, just below
+.8906 before rounding.
+
+On Fashion-MNIST, partial whitening brings HTEMTL above both targets
+without pooled labels. The progressive AUC remains slightly below its
+reference. The supervised transfer version clears both, though the
+direct pooled classifier has the best mean results. In matched two-layer
 fits on CIFAR-10 pixels and AwA2, enabling the hidden term reduces error
 in all ten splits per dataset. Extra depth helps on CIFAR-10 and hurts
 on AwA2. Both School methods beat their paper RMSE and MAE means.
@@ -121,6 +129,40 @@ The School script now shares these statistics across candidates and
 refits only the selected configurations and required warm starts.
 All 30 score records were reproduced exactly, including the CV scores.
 Classification metrics compute tied ranks in batches of equal task size.
+
+### Compact prediction and reconstruction
+
+For large feature spaces use `compact=True` on either fitting interface.
+This returns low-rank factors for Z and L at every layer, including
+automatic shallow pretraining. The default still returns dense arrays.
+Both representations use the same optimizer. Factor products can
+differ slightly in floating point.
+
+```python
+from htemtl import fit
+from synthetic import synthetic
+
+train, _, _, _ = synthetic(0)
+model = fit(*train, depth=2, compact=True)
+layer_two = model.W1 @ model.Z[0] + model.L[0] @ model.W1
+predictor = model.reconstruct()  # equals model.W up to roundoff
+Z = model.Z[0].dense()           # optional for small diagnostic maps
+```
+
+[The compact benchmark](compact_benchmark.csv) uses eight tasks with
+40 examples and 2,048 features each. Run `python compact_benchmark.py`
+with the single-thread limits above. It uses seven alternating repeats
+after a warm-up and 12 iterations per stage. Training preparation is
+shared and excluded. Storage counts just the map arrays or their two
+factors, excluding optimizer state, predictor matrices and input data.
+
+| Depth | Dense map bytes | Factor bytes | Median CPU, dense / compact | Ratio |
+|---|---:|---:|---|---:|
+| 1 | 33,554,944 | 263,168 | 102.21 / 45.15 ms | 2.26× |
+| 2 | 67,109,888 | 526,336 | 321.53 / 224.10 ms | 1.43× |
+
+The maximum absolute predictor difference was below 3e−15 in this check.
+When feature and task counts are similar, dense maps may be smaller.
 
 ## Numerical method
 

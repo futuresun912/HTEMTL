@@ -12,6 +12,29 @@ from scipy.stats import rankdata
 
 
 @dataclass(frozen=True)
+class FactorMap:
+    """A square operator represented as left @ right.T."""
+    left: np.ndarray
+    right: np.ndarray
+    __array_priority__ = 1000
+
+    @property
+    def shape(self):
+        return len(self.left), len(self.right)
+
+    def __matmul__(self, x):
+        return self.left @ (self.right.T @ x)
+
+    def __rmatmul__(self, x):
+        return (x @ self.left) @ self.right.T
+
+    def dense(self, max_entries=10_000_000):
+        if len(self.left) * len(self.right) > max_entries:
+            raise MemoryError("Map too large. Multiply the factors directly with @")
+        return self.left @ self.right.T
+
+
+@dataclass(frozen=True)
 class Model:
     W: np.ndarray          # W_m, the predictor
     Z: tuple
@@ -20,6 +43,13 @@ class Model:
     objective: float
     nit: int
     converged: bool
+
+    def reconstruct(self):
+        """Rebuild W_m from W_1 using the first m-1 learned maps."""
+        w = self.W1
+        for z, l in zip(self.Z[:-1], self.L[:-1]):
+            w = w @ z + l @ w
+        return w
 
 
 def _prepare(X, y, regression):
@@ -106,9 +136,9 @@ class PreparedTasks:
         return _ridge(self.loss, beta, max_iter)
 
     def fit(self, lam=.1, gamma=.01, beta=.01, hidden=True, depth=1,
-            phi=1., max_iter=80, init=None):
+            phi=1., max_iter=80, init=None, *, compact=False):
         """Use the same hyperparameters and initialization as fit()."""
-        return _fit(self.loss, lam, gamma, beta, hidden, depth, phi, max_iter, init)
+        return _fit(self.loss, lam, gamma, beta, hidden, depth, phi, max_iter, init, compact)
 
 
 def stl(X, y, beta=.01, regression=False, max_iter=80):
@@ -139,9 +169,14 @@ def _envelope(W, lam, gamma):
     return value, grad if X is W else grad.T
 
 
-def _terminal(W, lam, gamma, hidden):
+def _terminal(W, lam, gamma, hidden, compact=False):
     _, _, u, v, q = _profile(W, lam, gamma)
     share = .5 if hidden else 0.
+    if compact:
+        def factors(basis, weights):
+            nz = weights > 0.
+            return FactorMap(basis[:, nz] * weights[nz], basis[:, nz])
+        return factors(v, (1.-share)*q), factors(u, share*q)
     return (v * ((1. - share) * q)) @ v.T, (u * (share * q)) @ u.T
 
 
@@ -204,8 +239,9 @@ def _objective(x, loss, lam, gamma, beta, depth, phi, hidden):
         h = g - a*r
         A, B = blocks[i][:2]
         # Differentiate Q = (P A) B' + C (D' P) through both products.
-        block_grad = [P.T @ (h @ B) + b*A, h.T @ (P @ A) + b*B]
-        g = a*r + (h @ B) @ A.T
+        hb = h @ B
+        block_grad = [P.T @ hb + b*A, h.T @ (P @ A) + b*B]
+        g = a*r + hb @ A.T
         if hidden:
             C, D = blocks[i][2:]
             block_grad.extend([h @ (P.T @ D) + b*C, P @ (h.T @ C) + b*D])
@@ -216,18 +252,20 @@ def _objective(x, loss, lam, gamma, beta, depth, phi, hidden):
 
 
 def fit(X, y, lam=.1, gamma=.01, beta=.01, hidden=True, depth=1,
-        phi=1., max_iter=80, init=None, regression=False):
+        phi=1., max_iter=80, init=None, regression=False, *, compact=False):
     """Fit Eq. (9) at depth one or Eq. (12) at any larger depth.
 
     Optional init is a d-by-T matrix for depth one or a shallow Model for
     deeper fits. Use corresponding hyperparameters and hidden setting for
     pretraining. Prediction always uses W_m. No validation/test data required.
+    With compact=True each Z and L is a FactorMap. Multiplication with @
+    works on either side and dense() reconstructs a small map if needed.
     """
     return PreparedTasks(X, y, regression).fit(lam, gamma, beta, hidden, depth,
-                                               phi, max_iter, init)
+                                               phi, max_iter, init, compact=compact)
 
 
-def _fit(loss, lam, gamma, beta, hidden, depth, phi, max_iter, init):
+def _fit(loss, lam, gamma, beta, hidden, depth, phi, max_iter, init, compact):
     if (not isinstance(depth, (int, np.integer)) or depth < 1 or max_iter < 1
             or any(not np.isfinite(p) or p <= 0 for p in (lam, gamma, beta, phi))):
         raise ValueError("Use positive hyperparameters, depth and iteration limit")
@@ -237,7 +275,7 @@ def _fit(loss, lam, gamma, beta, hidden, depth, phi, max_iter, init):
             raise ValueError("Invalid initial weights")
     else:
         if init is None:
-            init = _fit(loss, lam, gamma, beta, hidden, 1, 1., max_iter, None)
+            init = _fit(loss, lam, gamma, beta, hidden, 1, 1., max_iter, None, compact)
         if not isinstance(init, Model) or len(init.Z) != 1 or init.W.shape != loss.shape:
             raise ValueError("Use a fitted shallow model as the progressive warm start")
         x = _initial(init, depth, hidden)
@@ -252,10 +290,15 @@ def _fit(loss, lam, gamma, beta, hidden, depth, phi, max_iter, init):
     pred = _chain(W, blocks)[-1]
     Z, L = [], []
     for block in blocks:
-        Z.append(block[0] @ block[1].T)
-        L.append(block[2] @ block[3].T if hidden else np.zeros((len(W), len(W))))
+        if compact:
+            Z.append(FactorMap(*block[:2]))
+            empty = W[:, :0]
+            L.append(FactorMap(*block[2:]) if hidden else FactorMap(empty, empty))
+        else:
+            Z.append(block[0] @ block[1].T)
+            L.append(block[2] @ block[3].T if hidden else np.zeros((len(W), len(W))))
     scale = phi**(depth-1)
-    z, l = _terminal(pred, lam / scale, gamma / scale, hidden)
+    z, l = _terminal(pred, lam / scale, gamma / scale, hidden, compact)
     Z.append(z)
     L.append(l)
     return Model(pred, tuple(Z), tuple(L), W, float(result.fun), result.nit,

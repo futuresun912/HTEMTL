@@ -50,8 +50,12 @@ def encode(raw):
     return np.vstack([_block(raw[i:i+128]) for i in range(0, len(raw), 128)])
 
 
-def project(train, other, d=128, temperature=10.):
+def project(train, other, d=128, temperature=10., *, whitening=0.):
     """Gaussian kernel PCA on unit descriptors, centered at training mean."""
+    if (not 0 <= whitening <= .5 or not 0 < d < len(train)
+            or not np.isfinite(temperature) or temperature <= 0):
+        raise ValueError("Require a positive bandwidth, valid rank and whitening in [0, .5]")
+
     def kernel(x):
         # Include the exact norm even if a constant image has zero gradient.
         q = (x*x).sum(1)[:, None]
@@ -68,6 +72,10 @@ def project(train, other, d=128, temperature=10.):
     if eig[0] <= 0:
         raise ValueError("Insufficient training rank for KPCA")
     basis = axes / np.sqrt(eig)
+    if whitening:
+        # Full whitening uses another inverse square root. Use a power
+        # on training eigenvalues only, shared by train and unseen rows.
+        basis /= eig**whitening
     cross = kernel(other)
     cross -= mean
     cross -= cross.mean(1, keepdims=True)
