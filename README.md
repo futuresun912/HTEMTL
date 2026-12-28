@@ -6,15 +6,37 @@ models in Eqs. (9) and (12) of [Jin et al., ECAI 2023](https://doi.org/10.3233/F
 The [authors' original MATLAB repository](https://github.com/jiachunjin/HTEMTL)
 is a useful reference for the loss, synthetic design and initialization.
 
-**Results at a glance.** Both models improve over matched single-task learning
-on School and synthetic data. All four School means improve over Table 1.
-On synthetic data, a separate warm-start extension improves error rates.
-The initializer itself is strong and the synthetic results do not isolate
-a benefit from the hidden matrix. Matched two-layer fits on CIFAR-10 and
-AwA2 reduce error with the hidden term in all ten splits per dataset.
-Extra depth helps on CIFAR-10 and hurts on AwA2.
-See [image and attribute experiments](IMAGES.md) for Fashion-MNIST,
-CIFAR-10 and AwA2, including sampling, limitations and data instructions.
+## Results and attribution
+
+The experiments separate the paper objectives from optional changes in
+initialization and representation. Each cell gives mean ER / macro AUC.
+Lower ER and higher AUC are better. Reference values come from Table 1.
+The splits are reconstructed and the extensions use different inputs or
+optimization schedules.
+
+| Data and protocol | HTEMTL | pHTEMTL | Main control |
+|---|---|---|---|
+| [Synthetic, 20 fresh trials](REFINE.md) | .18900 / .89753 | .18943 / .89745 | Initializer alone .18798 / .89803 |
+| [Fashion-MNIST, gradient features and KPCA](FASHION.md) | .04706 / .98556 | .04533 / .98564 | STL .06124 / .98194 |
+| [Fashion-MNIST, supervised transfer](FASHION.md#supervised-transfer-results) | .02884 / .99253 | .02931 / .99194 | Direct pooled KRR .02453 / .99343 |
+| [CIFAR-10, descriptors](IMAGES.md) | .14442 / .92213 | .14213 / .92409 | STL .16021 / .90781 |
+| [AwA2, attribute tasks](IMAGES.md) | .11006 / .94739 | .11962 / .93987 | See matched hidden-term ablations |
+
+Both methods clear both reference means on the 20 new synthetic problems.
+On the first ten problems the revised shallow AUC is .890573, just below
+.8906 before rounding. The Gaussian-design initializer supplies most of
+the signal. On Fashion-MNIST, reaching the AUC references uses shared
+class identities across all 900 training examples. The direct classifier
+is stronger. These comparisons cannot establish that the hidden term or
+additional layers are responsible for the gains. In matched two-layer
+fits on CIFAR-10 pixels and AwA2, enabling the hidden term reduces error
+in all ten splits per dataset. Extra depth helps on CIFAR-10 and hurts
+on AwA2. Both School methods beat their paper RMSE and MAE means.
+
+[The original synthetic and School protocols](#reproduction-results)
+and [the pixel baselines](IMAGES.md) remain available, including the
+missed targets. See [the new paired study](REFINE.md) for bootstrap
+intervals, smaller training sets, matched controls and CPU timings.
 
 ## Run
 
@@ -77,6 +99,28 @@ scores = X{1} * model.W(:,1);
 The interface was tested with GNU Octave 9.4.0. MATLAB itself was
 unavailable. This interface accepts a training set and an options struct.
 Use the validation data outside the solver to select hyperparameters.
+
+### Reuse a training fold
+
+For repeated fits on the same data, build one `PreparedTasks` per training
+fold. It stores signed batches or regression sufficient statistics. The
+usual `fit` and `stl` calls remain supported.
+
+```python
+from htemtl import PreparedTasks
+from synthetic import synthetic
+
+train, _, _, _ = synthetic(0)
+fold = PreparedTasks(*train, regression=False)
+warm = fold.stl(beta=.01)
+shallow = fold.fit(lam=.1, gamma=.01, beta=.01, init=warm)
+progressive = fold.fit(lam=.1, gamma=.01, beta=.01, depth=2, init=shallow)
+```
+
+The School script now shares these statistics across candidates and
+refits only the selected configurations and required warm starts.
+All 30 score records were reproduced exactly, including the CV scores.
+Classification metrics compute tied ranks in batches of equal task size.
 
 ## Numerical method
 

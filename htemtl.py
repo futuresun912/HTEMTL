@@ -90,11 +90,30 @@ def _ridge(loss, beta, max_iter):
     return _minimize(fn, np.zeros(loss.shape), max_iter).x.reshape(loss.shape)
 
 
+class PreparedTasks:
+    """Prepare a single training fold once. Do not share between folds.
+
+    Regression stores per-task Gram matrices and right-hand sides. Binary
+    classification stores signed feature batches. Neither retains the inputs.
+    """
+    def __init__(self, X, y, regression=False):
+        self.loss = _Loss(X, y, regression)
+
+    def stl(self, beta=.01, max_iter=80):
+        """Return independent logistic/ridge weights for these tasks."""
+        if not np.isfinite(beta) or beta <= 0 or max_iter < 1:
+            raise ValueError("Use a positive beta and iteration limit")
+        return _ridge(self.loss, beta, max_iter)
+
+    def fit(self, lam=.1, gamma=.01, beta=.01, hidden=True, depth=1,
+            phi=1., max_iter=80, init=None):
+        """Use the same hyperparameters and initialization as fit()."""
+        return _fit(self.loss, lam, gamma, beta, hidden, depth, phi, max_iter, init)
+
+
 def stl(X, y, beta=.01, regression=False, max_iter=80):
     """Return independent logistic/ridge weights for warm starts and baselines."""
-    if not np.isfinite(beta) or beta <= 0:
-        raise ValueError("beta must be positive")
-    return _ridge(_Loss(X, y, regression), beta, max_iter)
+    return PreparedTasks(X, y, regression).stl(beta, max_iter)
 
 
 def _profile(W, lam, gamma):
@@ -204,18 +223,21 @@ def fit(X, y, lam=.1, gamma=.01, beta=.01, hidden=True, depth=1,
     deeper fits. Use corresponding hyperparameters and hidden setting for
     pretraining. Prediction always uses W_m. No validation/test data required.
     """
+    return PreparedTasks(X, y, regression).fit(lam, gamma, beta, hidden, depth,
+                                               phi, max_iter, init)
+
+
+def _fit(loss, lam, gamma, beta, hidden, depth, phi, max_iter, init):
     if (not isinstance(depth, (int, np.integer)) or depth < 1 or max_iter < 1
             or any(not np.isfinite(p) or p <= 0 for p in (lam, gamma, beta, phi))):
         raise ValueError("Use positive hyperparameters, depth and iteration limit")
-    loss = _Loss(X, y, regression)
     if depth == 1:
         x = _ridge(loss, beta, max_iter) if init is None else np.asarray(init, float)
         if x.shape != loss.shape or not np.isfinite(x).all():
             raise ValueError("Invalid initial weights")
     else:
         if init is None:
-            init = fit(X, y, lam, gamma, beta, hidden, max_iter=max_iter,
-                       regression=regression)
+            init = _fit(loss, lam, gamma, beta, hidden, 1, 1., max_iter, None)
         if not isinstance(init, Model) or len(init.Z) != 1 or init.W.shape != loss.shape:
             raise ValueError("Use a fitted shallow model as the progressive warm start")
         x = _initial(init, depth, hidden)
@@ -249,13 +271,20 @@ def metrics(X, y, W, regression=False):
     if regression:
         err = np.concatenate(scores) - np.concatenate(ys)
         return np.sqrt(np.mean(err**2)), np.mean(np.abs(err))
-    errors = sum(np.sum((s >= 0) != (b > 0)) for s, b in zip(scores, ys))
-    auc = []
-    for s, b in zip(scores, ys):
-        npos = int((b > 0).sum())
-        nneg = len(b) - npos
-        if not npos or not nneg:
+    # Compute midranks together for equal sample counts. With varying
+    # counts avoid padding, which would affect ties and class balance.
+    batches = {}
+    for i, b in enumerate(ys):
+        batches.setdefault(len(b), []).append(i)
+    errors = 0
+    auc = np.empty(len(ys))
+    for size, idx in batches.items():
+        pos = np.stack([ys[i] for i in idx]) > 0
+        n = pos.sum(axis=1)
+        if np.any((n == 0) | (n == size)):
             raise ValueError("AUC requires both classes per evaluation task")
-        ranks = rankdata(s)
-        auc.append((ranks[b > 0].sum() - .5*npos*(npos+1)) / (npos*nneg))
+        values = np.stack([scores[i] for i in idx])
+        errors += np.count_nonzero((values >= 0) != pos)
+        rank_sum = (rankdata(values, axis=1) * pos).sum(axis=1)
+        auc[idx] = (rank_sum - .5*n*(n+1)) / (n*(size-n))
     return errors / sum(map(len, ys)), np.mean(auc)

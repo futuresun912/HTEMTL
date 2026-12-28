@@ -1,0 +1,128 @@
+# Fashion-MNIST with signed gradients and kernel PCA
+
+This optional feature extension keeps all 45 binary tasks, training draws,
+evaluation IDs, model objectives, solver budgets and hyperparameter grids
+from the [image experiment](IMAGES.md). Table 1 used pixel PCA. Keep the
+[pixel results](fashion.csv) alongside this comparison.
+
+## Held-out results
+
+Means and sample standard deviations cover the ten draws in
+[fashion_features.csv](fashion_features.csv). ER is the pooled error rate.
+AUC averages the per-task ROC areas.
+
+| Model | ER ↓ | AUC ↑ | Table 1 ER / AUC |
+|---|---:|---:|---:|
+| STL | .06124 ± .00344 | .98194 ± .00262 | .1097 / .9812 |
+| HTEMTL | .04706 ± .00309 | .98556 ± .00203 | .0699 / .9865 |
+| pHTEMTL | .04533 ± .00294 | .98564 ± .00161 | .0710 / .9905 |
+| pHTEMTL with L = 0 | .04522 ± .00306 | .98561 ± .00171 | — |
+
+Both grouped methods improve on same-feature STL in both metrics on every
+draw. Both beat their published ER targets. HTEMTL misses its published AUC
+by .00094 and pHTEMTL by .00486. Relative to the [earlier descriptor
+experiment](fashion_descriptors.csv), AUC rises by .00519 and .00644.
+HTEMTL error increases by .00017 and pHTEMTL error drops by .00183.
+The full progressive model and its independently tuned L = 0 control have
+nearly equal means. These data give little evidence of a separate gain
+from the hidden term. Repeated draws can reuse images, so the comparisons
+are descriptive.
+
+## How features were selected
+
+1. During development, use only the official training file. Draw validation
+   images from its first 15,000 rows and training images from the remaining
+   45,000, using the same per-task counts and seed 2728. Explore orientation,
+   smoothing, spatial resolution and kernel transformations on this split.
+2. Use 16 signed gradient bins, Gaussian spatial pooling on a 14 × 14
+   grid, square-root histograms and horizontal reflection pooling. Keeping
+   one symmetric half reduces 3,136 coordinates to 1,568. Normalize each
+   image independently to unit norm, leaving constant images at zero.
+3. Compare Gaussian kernels exp(−t ‖x − z‖² / 2) for t in {3, 6, 10, 14}.
+   The highest development AUC for each grouped model occurs at t = 10,
+   β = .01 for λ = γ = .1. HTEMTL reaches .98881 and pHTEMTL reaches
+   .98864 on that one development split. Smaller t values gave lower
+   development error. Freeze t = 10 before the ten benchmark draws.
+4. For each seed 0–9, fit the centered 128-dimensional kernel PCA on the
+   900 distinct training images only. Use 10 examples per class per task
+   for fitting and 100 each for validation and testing. Each held-out
+   descriptor depends only on its own image and the training projection.
+   As in [image_experiment.py](image_experiment.py), select each model's
+   parameters separately by minimizing validation ER minus validation
+   AUC, then score the selected model once on the test partition.
+
+## Reproduce
+
+Use the four Fashion-MNIST gzip files listed in [IMAGES.md](IMAGES.md).
+The development command replays the final kernel comparison. The benchmark
+uses a separate output file so the committed measurements remain intact.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m unittest -v test_fashion_features
+python fashion_features.py data/fashion --development
+python fashion_features.py data/fashion --out rerun.csv
+```
+
+## Supervised transfer using class identities
+
+[fashion_transfer.py](fashion_transfer.py) explores a different input to
+the same grouped methods. The 45 pairs identify which two classes each
+binary task compares. Combining the pair identity and the sign of each
+training label recovers the original ten-class identity. This experiment
+uses those identities to share supervision across tasks **before** fitting
+the grouped model. It requires known correspondences between classes and
+does not apply directly to arbitrary binary tasks.
+
+Each trial fits a pooled kernel ridge regression (KRR) model on exactly
+the same 900 training images, 90 per class. The transform uses the signed
+gradient descriptors above. Its ten scores replace the 128 kernel PCA
+coordinates. No extra images enter the fitted model. The following
+development procedure uses a separate draw from the official training
+file to fix KRR hyperparameters.
+
+- Seed 142906 draws fitting images from the first 45,000 rows and
+  validation images from the last 15,000. The temperature grid is
+  {1, 3, 6, 10, 15} and the ridge grid is {.01, .1, .5, 2}.
+- The direct KRR classifier and both grouped models have their highest
+  development AUC at t = 6 and ridge = .5. The grouped fits in this
+  comparison have λ = γ = .1 and β = .01. The ten benchmark runs use
+  the frozen KRR settings and the same validation-based downstream
+  selection as the unsupervised feature experiment.
+
+For one-hot training targets Y, write A = K + .5 I and B = A⁻¹Y. A
+training image i receives the leave-one-out score vector Yᵢ − Bᵢ/(A⁻¹)ᵢᵢ.
+This excludes its own label from its input. One Cholesky factorization
+serves all ten targets and all 900 leave-one-out predictions. Validation
+and test images receive ordinary scores K(new, train) B. The tests
+compare these training features against explicit leave-one-out refits.
+For a pair (i, j), the direct pooled baseline predicts with score i
+minus score j. This baseline requires no second training stage. Its
+three downstream hyperparameter columns in the CSV are set to zero.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m unittest -v test_fashion_transfer
+python fashion_transfer.py data/fashion --development
+python fashion_transfer.py data/fashion --out transfer_rerun.csv
+```
+
+### Supervised transfer results
+
+All means and sample deviations come from the [ten repeated
+draws](fashion_transfer.csv). Accuracy equals one minus ER.
+
+| Model on shared supervised features | ER ↓ | Accuracy ↑ | AUC ↑ |
+|---|---:|---:|---:|
+| Pooled KRR, direct | .02453 ± .00273 | .97547 | .99343 ± .00082 |
+| STL | .02886 ± .00214 | .97114 | .99255 ± .00110 |
+| HTEMTL | .02884 ± .00185 | .97116 | .99253 ± .00114 |
+| pHTEMTL | .02931 ± .00187 | .97069 | .99194 ± .00123 |
+| pHTEMTL with L = 0 | .02930 ± .00187 | .97070 | .99194 ± .00123 |
+
+The two grouped models exceed all four Table 1 means under this extended
+protocol. Direct KRR gives the best mean error and AUC. STL with the same
+supervised features nearly ties HTEMTL and beats pHTEMTL on average.
+The gain can therefore be explained by the shared class information and
+the feature transform. The results do not establish a separate benefit
+from grouping or hidden tasks in this setting.

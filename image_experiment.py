@@ -12,7 +12,7 @@ import time
 import numpy as np
 from scipy.linalg import eigh
 
-from htemtl import fit, metrics, stl
+from htemtl import PreparedTasks, metrics
 
 
 def _batch(path, checksum):
@@ -148,6 +148,7 @@ def cifar_trial(pools, seed):
 
 def benchmark(data, name):
     tr, va, te = data
+    problem = PreparedTasks(*tr)
     models = {}
     def candidate(method, W, hp):
         er, auc = metrics(*va, W)
@@ -157,11 +158,11 @@ def benchmark(data, name):
 
     betas = (.01, .1) if name == 'fashion' else (.1, 1.)
     for beta in betas:
-        w = stl(*tr, beta=beta, max_iter=50)
+        w = problem.stl(beta=beta, max_iter=50)
         candidate('STL', w, (0., 0., beta))
     # Use the largest STL penalty as the common, fixed warm start.
     for hp in GRIDS[name]:
-        h = fit(*tr, *hp, init=w, max_iter=50)
+        h = problem.fit(*hp, init=w, max_iter=50)
         candidate('HTEMTL', h.W, hp)
         for hidden, method in [(True, 'pHTEMTL'), (False, 'pHTEMTL-L0')]:
             # The terminal optimum has the same W in both variants.
@@ -170,7 +171,7 @@ def benchmark(data, name):
                 start = replace(h, Z=(2*h.Z[0],), L=(np.zeros_like(h.L[0]),))
             else:
                 start = h
-            p = fit(*tr, *hp, depth=2, hidden=hidden, init=start, max_iter=50)
+            p = problem.fit(*hp, depth=2, hidden=hidden, init=start, max_iter=50)
             candidate(method, p.W, hp)
     results = []
     for method, (_, W, hp, er, auc) in models.items():

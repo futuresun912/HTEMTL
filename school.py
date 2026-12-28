@@ -2,7 +2,7 @@
 import numpy as np
 from scipy.io import loadmat
 
-from htemtl import fit, stl, metrics
+from htemtl import PreparedTasks, metrics
 
 
 def load_school(path, seed):
@@ -53,15 +53,23 @@ GRID = [(1., 1., .1), (1., 10., .01), (.3, .5, .05)]
 RIDGE = [.01, .1, 1.]
 
 
-def candidates(train):
-    warm = stl(*train, beta=.1, regression=True)
+def candidates(train, selected=None):
+    """Share one fold's sufficient statistics. Refit only selected candidates."""
+    problem = PreparedTasks(*train, regression=True)
+    warm = problem.stl(beta=.1)
     for beta in RIDGE:
-        yield "STL", (0., 0., beta), stl(*train, beta=beta, regression=True)
+        hp = (0., 0., beta)
+        if selected is None or hp == selected["STL"]:
+            yield "STL", hp, warm if beta == .1 else problem.stl(beta=beta)
     for hp in GRID:
-        h = fit(*train, *hp, regression=True, max_iter=40, init=warm)
-        p = fit(*train, *hp, regression=True, max_iter=40, init=h, depth=2)
-        yield "HTEMTL", hp, h.W
-        yield "pHTEMTL", hp, p.W
+        shallow = selected is None or hp == selected["HTEMTL"]
+        deep = selected is None or hp == selected["pHTEMTL"]
+        if shallow or deep:
+            h = problem.fit(*hp, max_iter=40, init=warm)
+            if shallow:
+                yield "HTEMTL", hp, h.W
+            if deep:
+                yield "pHTEMTL", hp, problem.fit(*hp, max_iter=40, init=h, depth=2).W
 
 
 def trial(args):
@@ -76,10 +84,9 @@ def trial(args):
     best = {k: min(h, key=lambda hp: np.mean(h[hp])) for k, h in validation.items()}
     tr, te, scale = transform(train, test, partial=.6)
     rows = []
-    for name, hp, w in candidates(tr):
-        if hp == best[name]:
-            rmse, mae = metrics(*te, w, regression=True)
-            rows.append([seed, name, *hp, np.mean(validation[name][hp]), rmse*scale, mae*scale])
+    for name, hp, w in candidates(tr, best):
+        rmse, mae = metrics(*te, w, regression=True)
+        rows.append([seed, name, *hp, np.mean(validation[name][hp]), rmse*scale, mae*scale])
     return rows
 
 
