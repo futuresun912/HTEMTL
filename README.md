@@ -6,7 +6,24 @@ models in Eqs. (9) and (12) of [Jin et al., ECAI 2023](https://doi.org/10.3233/F
 The [authors' original MATLAB repository](https://github.com/jiachunjin/HTEMTL)
 is a useful reference for the loss, synthetic design and initialization.
 
-## Recent experiments
+## New results
+
+- [Terminal task groups](TRANSPORT.md). On 24 new synthetic draws,
+  the final pHTEMTL task map improves pair AUC from .85577 to .95638.
+  A single progressive fit uses .084 s versus .194 s mean CPU time.
+  ER / predictive AUC is .19048 / .89469, close to the earlier
+  .19033 / .89477. The hidden update gains .00039 AUC over its
+  matched ablation. A consistent advantage of depth remains unresolved.
+- [Fashion-MNIST](FASHION_EDGES.md). Keep centered gradients for
+  predictive quality. On ten new paired draws, progressive ER / AUC
+  is .03324 / .990462, just below the .9905 AUC reference before
+  rounding. Unfiltered gradients save time but lower mean AUC.
+- [SharedTasks](SHARED.md). When tasks share a design, pass dense
+  matrices to the Octave wrapper or use the Python class. At equal
+  caps, combined shallow and progressive fitting ran 1.51× faster
+  on Emotions and 2.18× faster on Yeast with identical ER and AUC.
+
+## Earlier experiments
 
 - [Anchored updates](ANCHORED.md) test the hidden map under the stronger
   posterior initialization on 20 new synthetic draws. Progressive ER / AUC
@@ -122,6 +139,8 @@ X = {randn(50,4), randn(35,4)};
 y = {sign(X{1}(:,1)), sign(X{2}(:,1))};
 model = fit_htemtl(X, y, struct('depth', 2, 'lam', .15, 'gamma', .25));
 scores = X{1} * model.W(:,1);
+% A single design with two target columns
+shared = fit_htemtl(X{1}, X{1}(:,1:2) > 0, struct('compact', true));
 ```
 
 The interface was tested with GNU Octave 9.4.0. MATLAB itself was

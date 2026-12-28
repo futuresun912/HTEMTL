@@ -2,6 +2,8 @@ function model = fit_htemtl(X, y, options)
 %FIT_HTEMTL Fit the Python solver from MATLAB or GNU Octave via MAT files.
 %   MODEL = FIT_HTEMTL(X, Y, OPTIONS) takes cell arrays of task designs
 %   (examples by features) and label vectors, plus an optional scalar struct.
+%   For aligned tasks pass one numeric n-by-d X and n-by-T Y instead.
+%   Matrix inputs use SharedTasks, which also supports d > n.
 %   Fields: lam, gamma, beta, hidden, depth, phi, max_iter, regression.
 %   The default depth is one. Set depth to two or more for pHTEMTL.
 %   MODEL.W is the d-by-T prediction matrix. MODEL.Z and MODEL.L are cells.
@@ -11,8 +13,12 @@ function model = fit_htemtl(X, y, options)
 if nargin < 3
     options = struct();
 end
-if ~iscell(X) || ~iscell(y) || isempty(X) || numel(X) ~= numel(y)
-    error('fit_htemtl:data', 'X and y must have one cell per task.');
+cells = iscell(X) && iscell(y) && numel(X) == numel(y);
+shared = isnumeric(X) && (isnumeric(y) || islogical(y)) && ...
+         ismatrix(X) && ismatrix(y) && size(X,1) == size(y,1) && ...
+         isreal(X) && isreal(y) && ~issparse(X) && ~issparse(y);
+if isempty(X) || isempty(y) || ~(cells || shared)
+    error('fit_htemtl:data', 'Use task cells or aligned dense X and Y matrices.');
 end
 if ~isstruct(options) || ~isscalar(options)
     error('fit_htemtl:options', 'Expected a scalar options struct.');
@@ -26,6 +32,9 @@ for i = 1:numel(keys)
             ~isscalar(v) || ~isreal(v) || ~isfinite(v)
         error('fit_htemtl:options', 'Unexpected option or value for %s.', k);
     end
+end
+if shared && isfield(options, 'wide') && options.wide
+    error('fit_htemtl:wide', 'The wide option is for cell inputs only.');
 end
 folder = tempname;
 [ok, msg] = mkdir(folder);

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from scipy.io import loadmat, savemat
 
-from htemtl import fit
+from htemtl import SharedTasks, fit
 
 
 def cells(values):
@@ -30,10 +30,18 @@ def run(directory):
                 raise ValueError(f"{key} should be integral")
             value = int(value)
         options[key] = value
-    x, y = data['X'].ravel(order='F'), data['y'].ravel(order='F')
+    x, y = data['X'], data['y']
     wide = options.pop('wide', False)
     compact = options.pop('compact', wide)
-    if wide:
+    shared = x.dtype != object
+    if not shared:
+        x, y = x.ravel(order='F'), y.ravel(order='F')
+    if shared:
+        if wide:
+            raise ValueError("The wide option is for cell inputs only")
+        tasks = SharedTasks(x, y, regression=options.pop('regression', False))
+        result = tasks.fit(compact=compact, **options)
+    elif wide:
         from wide import WideTasks
         if not compact:
             raise ValueError("Wide fits always return factor maps")

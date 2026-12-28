@@ -109,6 +109,8 @@ def _minimize(f, x, max_iter):
 
 
 def _ridge(loss, beta, max_iter):
+    if isinstance(loss, _SharedLoss) and loss.regression:
+        return loss.ridge(beta)
     if loss.regression:
         A = loss.gram + beta * np.eye(loss.shape[0])
         return np.linalg.solve(A, loss.xy.T[..., None])[..., 0].T
@@ -139,6 +141,65 @@ class PreparedTasks:
             phi=1., max_iter=80, init=None, *, compact=False):
         """Use the same hyperparameters and initialization as fit()."""
         return _fit(self.loss, lam, gamma, beta, hidden, depth, phi, max_iter, init, compact)
+
+
+class _SharedLoss:
+    """One design and one matrix product per forward or backward pass."""
+
+    def __init__(self, X, Y, regression):
+        x, y = np.asarray(X, float), np.asarray(Y, float)
+        if (x.ndim != 2 or y.ndim != 2 or not x.size or not y.size or len(x) != len(y)
+                or not np.isfinite(x).all() or not np.isfinite(y).all()):
+            raise ValueError("Expected finite n-by-d X and n-by-T Y with matching rows")
+        self.shape = x.shape[1], y.shape[1]
+        self.regression = regression
+        self.tall = len(x) >= x.shape[1]
+        if regression and self.tall:
+            self.gram = (x.T @ x) / len(x)
+            self.xy = (x.T @ y) / len(x)
+            self.const = .5 * np.sum(y*y) / len(x)
+            return
+        self.x = x.copy(order="C")
+        if regression:
+            self.y = y.copy()
+        else:
+            valid = np.isin(y, (0, 1)).all(axis=0) | np.isin(y, (-1, 1)).all(axis=0)
+            if not valid.all():
+                raise ValueError("Use binary labels 0/1 or -1/+1 within each task")
+            self.y = np.where(y > 0, -1., 1.)
+
+    def ridge(self, beta):
+        if self.tall:
+            return np.linalg.solve(self.gram + beta * np.eye(self.shape[0]), self.xy)
+        gram = self.x @ self.x.T
+        gram.flat[::len(gram)+1] += beta * len(gram)
+        return self.x.T @ np.linalg.solve(gram, self.y)
+
+    def __call__(self, W):
+        if self.regression and self.tall:
+            gw = self.gram @ W
+            return self.const + np.sum(W * (.5 * gw - self.xy)), gw - self.xy
+        z = self.x @ W
+        if self.regression:
+            z -= self.y
+            value = .5 * np.sum(z*z)
+        else:
+            z *= self.y
+            value = np.logaddexp(0., z).sum()
+            expit(z, out=z)
+            z *= self.y
+        return value / len(z), (self.x.T @ z) / len(z)
+
+
+class SharedTasks(PreparedTasks):
+    """For n-by-d X shared by all tasks and fully observed n-by-T targets.
+
+    Supports the same stl() and fit() calls as PreparedTasks. Caller
+    changes to X or Y after preparation do not affect subsequent fits.
+    For missing labels or different rows use PreparedTasks instead.
+    """
+    def __init__(self, X, Y, regression=False):
+        self.loss = _SharedLoss(X, Y, regression)
 
 
 def stl(X, y, beta=.01, regression=False, max_iter=80):
