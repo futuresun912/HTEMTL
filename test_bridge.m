@@ -57,4 +57,17 @@ w = (transfer.W1*transfer.Z_left{1})*transfer.Z_right{1}' ...
 assert(norm(w-transfer.W,'fro') < 1e-9);
 assert(strcmp(pwd, original) && strcmp(getenv('HTEMTL_MAT_DIR'), previous));
 disp('School and bilateral bridge checks passed.');
+opts = struct('accelerated', true, 'iterations', 12, 'refresh', true);
+fast = fit_htemtl(sample, labels, opts, 'bilateral');
+assert(fast.map_iterations <= 12 && fast.lower_bound <= fast.proposed_cost + 1e-9);
+assert(all(diff(fast.history) < 0));
+for eta = [0 1]
+    m = fit_htemtl(X, y, struct('power',.5, 'eta',eta), 'consensus');
+    pred = X{1}*m.slopes(:,1) + m.intercepts(1);
+    assert(all(isfinite(pred)) && size(m.W,2) == 3);
+    w = (m.W1*m.Z_left{1})*m.Z_right{1}' + m.L_left{1}*(m.L_right{1}'*m.W1);
+    assert(norm(m.W - w,'fro') < 1e-9);
+end
+assert(strcmp(pwd, original) && strcmp(getenv('HTEMTL_MAT_DIR'), previous));
+disp('Polar transfer and consensus regression passed.');
 end

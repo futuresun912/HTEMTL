@@ -89,7 +89,11 @@ class _Loss:
                 groups.setdefault(len(b), []).append(i)
             self.batches = []
             for n, idx in groups.items():
-                signed = np.stack([xs[i] * (-ys[i][:, None]) for i in idx])
+                # Write each task directly into its final batch. A list
+                # followed by stack would duplicate the largest batch.
+                signed = np.empty((len(idx), n, self.shape[0]), dtype=float)
+                for row, i in enumerate(idx):
+                    np.multiply(xs[i], -ys[i][:, None], out=signed[row])
                 self.batches.append((np.asarray(idx), signed, n))
 
     def __call__(self, W):

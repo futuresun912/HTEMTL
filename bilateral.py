@@ -39,13 +39,32 @@ def _predictor(x):
     return a
 
 
-def lift(base, target, *, hidden=True, iterations=24):
+def _polar_start(a, r, s, tau):
+    """Pure-left transfer plus a normal displacement and a dual bound.
+
+    D=[A S^-1; R] gives a feasible primal with B=0. Its polar factor
+    is a nuclear subgradient, including for rank-deficient D. The
+    other component of a constraint normal is then determined by S.
+    """
+    d = np.vstack((a/s, r))
+    u, values, vt = np.linalg.svd(d, full_matrices=False)
+    polar = u @ vt
+    right = s[:, None]*polar[:len(s)]/s
+    scale = max(1., np.linalg.norm(right, 2))
+    cost = float(values.sum())
+    return d, cost, cost/scale, tau*right, d+tau*polar
+
+
+def lift(base, target, *, hidden=True, iterations=24, accelerated=False):
     """Reduce the nuclear cost while maintaining P Z + L P = Q.
 
     Requires a full-column-rank P. With hidden=False, return the unique
     least-squares Z, allowing only the projection of Q onto the span of P.
     iterations=0 returns the simple residual lift. The bound concerns only
-    this fixed-P conditional map problem. See BILATERAL.md.
+    this fixed-P conditional map problem. With accelerated=True and a
+    positive budget, seed the dual from a polar decomposition, over-relax
+    the projection residual and check costs every eight steps and at
+    termination. See BILATERAL.md and POLAR.md.
     """
     p, q = _predictor(base), _predictor(target)
     if (q.shape != p.shape or not isinstance(iterations, (int, np.integer))
@@ -71,7 +90,15 @@ def lift(base, target, *, hidden=True, iterations=24):
     denom = np.add.outer(s*s, s*s)
     tau = best/(2*k)
     done = 0
-    for _ in range(iterations):
+    fast = accelerated and iterations > 0 and best > 0.
+    if fast:
+        tau *= 4.
+        pure, cost, lower, x, y = _polar_start(a, r, s, tau)
+        if cost < best:
+            best_b, best_d, best = np.zeros_like(b), pure, cost
+        if best-lower <= 1.e-9*best:
+            iterations = 0
+    for i in range(1, iterations + 1):
         if best == 0.:
             break
         bh, dh = _soft(x, tau), _soft(y, tau)
@@ -80,18 +107,30 @@ def lift(base, target, *, hidden=True, iterations=24):
         b += s[:, None]*correction
         d[:k] += correction*s
         d[k:] = r
-        cost = _norm(b) + _norm(d)
-        if cost < best:
-            best_b, best_d, best = b, d, cost
-        # Project dual subgradients to the constraint normal space,
-        # then radially rescale until both spectral norms are at most one.
-        ydual = y-dh
-        h = (s[:, None]*(x-bh) + ydual[:k]*s)/denom
-        ydual[:k] = h*s
-        scale = max(np.linalg.norm(s[:, None]*h, 2), np.linalg.norm(ydual, 2))
-        if scale > 0:
-            lower = max(lower, (np.sum(h*a)+np.sum(ydual[k:]*r))/scale)
-        x, y = x+(b-bh), y+(d-dh)
+        if not fast or i % 8 == 0 or i == iterations:
+            if fast:
+                # Keep low-rank B from the proximal step and enforce
+                # feasibility through X before evaluating the cost.
+                feasible = np.vstack(((a-s[:, None]*bh)/s, r))
+                cost = _norm(bh)+_norm(feasible)
+                if cost < best:
+                    best_b, best_d, best = bh, feasible, cost
+            else:
+                cost = _norm(b) + _norm(d)
+                if cost < best:
+                    best_b, best_d, best = b, d, cost
+            # Project dual subgradients to the constraint normal space,
+            # then radially rescale until both spectral norms are at most one.
+            ydual = y-dh
+            h = (s[:, None]*(x-bh) + ydual[:k]*s)/denom
+            ydual[:k] = h*s
+            scale = max(np.linalg.norm(s[:, None]*h, 2), np.linalg.norm(ydual, 2))
+            if scale > 0:
+                lower = max(lower, (np.sum(h*a)+np.sum(ydual[k:]*r))/scale)
+        if fast:
+            x, y = x+1.6*(b-bh), y+1.6*(d-dh)
+        else:
+            x, y = x+(b-bh), y+(d-dh)
         done += 1
         if best-lower <= 1.e-9*best:
             break
@@ -99,7 +138,7 @@ def lift(base, target, *, hidden=True, iterations=24):
     return Lift(vt.T @ best_b @ vt, left, best, float(lower), done)
 
 
-def _posterior(x, y, cov, steps, sigma=.175):
+def _posterior(x, y, cov, steps, sigma=.175, *, refresh=False):
     """Mixed precision version of refine.posterior on normalized inputs."""
     tasks, _, d = x.shape
     w = np.zeros((d, tasks))
@@ -125,14 +164,19 @@ def _posterior(x, y, cov, steps, sigma=.175):
         cc = np.linalg.inv(precision + np.diag(curvature))
         w = (field+w*curvature) @ cc
         variance = np.diag(cc)
-        if i >= 4 and i % 3 == 1 and i+1 < steps:
+        if i >= 4 and (refresh or i % 3 == 1) and i+1 < steps:
             moment = stabilize(w.T @ w/d+cc, floor=.03)
             precision = np.linalg.inv(stabilize(moment*allowed, floor=.03))
     return w
 
 
-def prepare(training, *, scale=1.6, mix=.8, sigma=.15):
-    """Propose a transfer on the balanced Gaussian Section 6.2 design."""
+def prepare(training, *, scale=1.6, mix=.8, sigma=.15, refresh=False):
+    """Propose a transfer on the balanced Gaussian Section 6.2 design.
+
+    With refresh=True update the coupled covariance after each step
+    from the fifth, using the original support and eigenvalue floor.
+    The independent base is identical in both modes.
+    """
     x, y = training
     if (np.iscomplexobj(x) or np.iscomplexobj(y) or np.ndim(x) != 3
             or np.shape(y) != np.shape(x)[:2] or not np.isin(y, [-1, 1]).all()
@@ -151,23 +195,24 @@ def prepare(training, *, scale=1.6, mix=.8, sigma=.15):
     mask = np.mean([membership(c, t) for t in (-1., 0., 1.)], axis=0)
     cov = scale*c*mask
     np.fill_diagonal(cov, 1.)
-    alt = _posterior(x, y, stabilize(cov), 12, sigma)
+    alt = _posterior(x, y, stabilize(cov), 12, sigma, refresh=refresh)
     return p, .35*w, .5625*(alt+mix*(transport(alt, mask)-alt))
 
 
 def fit(problem, base, target, lam=5.e-5, gamma=.0014, beta=.00015,
-        *, hidden=True, iterations=24, steps=1, rate=.1):
+        *, hidden=True, iterations=24, steps=1, rate=.1, accelerated=False):
     """Try a map transfer, then update all base weights with maps fixed.
 
     Returns a Model, accepted objective values (first value is the
     identity start), the attempted lift and its accepted fraction.
+    accelerated controls only the conditional map solver. See lift().
     """
     p, q = _predictor(base), _predictor(target)
     if (p.shape != problem.loss.shape or not isinstance(steps, (int, np.integer))
             or steps < 0 or not np.isfinite([lam, gamma, beta, rate]).all()
             or min(lam, gamma, beta, rate) <= 0.):
         raise ValueError("Check predictor dimensions, penalties and step controls")
-    proposal = lift(p, q, hidden=hidden, iterations=iterations)
+    proposal = lift(p, q, hidden=hidden, iterations=iterations, accelerated=accelerated)
     eye = np.eye(p.shape[1])
     lnorm = nuclear(proposal.left)
 

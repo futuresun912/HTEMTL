@@ -12,6 +12,8 @@ is a useful reference for the loss, synthetic design and initialization.
 
 | Question | Code and experiments | Main observation |
 |---|---|---|
+| Can we reduce the cost of transfer? | [Polar initialization](POLAR.md) | On 32 independent synthetic draws, median time including the refreshed proposal and 12 map steps falls from 78.19 to 58.59 ms. Mean AUC rises from .89645 to .89677. Starting near the joint predictor reduces the hidden-map advantage. |
+| How much do smaller schools benefit? | [Partial pooling](SCHOOL_CONSENSUS.md) | Across 20 new splits, shrinking slopes toward the mean lowers RMSE from 10.03405 to 10.01172. A separate per-split tenfold selection gives 10.01250. |
 | When does the hidden map help? | [Bilateral transfer](BILATERAL.md) | Starting from the same independent base, transfer with a hidden map improves AUC in 48/48 draws. A direct restart from the joint proposal closes this gap. |
 | Can we lower base rank? | [Spectral pairing](SPECTRAL_PAIR.md) | On 40 synthetic problems, the same predictions use mean base rank 10.5 with hidden maps versus 20 without. |
 | Can we improve CIFAR-10? | [Signed gradients](CIFAR_SIGNED.md) | On ten paired draws progressive ER falls from .14203 to .11848 and AUC rises from .92347 to .94185. Preprocessing costs more. |
@@ -39,6 +41,11 @@ controls, validation choices and exact reproduction commands.
   training-derived predictors. Use [fit_school](SCHOOL_RANK_ONE.md)
   for centered regression with one common direction and school-specific
   loadings. Both are available from Python and MATLAB/Octave.
+- [Polar transfer](POLAR.md) accelerates the fixed-endpoint step.
+  The optional covariance refresh changes the initializer for the
+  Gaussian experiment. [School consensus](SCHOOL_CONSENSUS.md)
+  adds an optional slope penalty. Use `eta=0` for the previous
+  weighted rank-one objective or `eta=1` for the fixed pooling study.
 
 [Earlier experiments](EXPERIMENTS.md)
 
@@ -146,10 +153,12 @@ scores = X{1} * model.W(:,1);
 % Two balanced Gaussian tasks for the optional two-sided transfer
 U = {randn(100,12), randn(100,12)};
 binary = {U{1}(:,1)>0, U{2}(:,1)>0};
-transfer = fit_htemtl(U, binary, struct(), 'bilateral');
+opts = struct('accelerated', true, 'refresh', true, 'iterations', 12);
+transfer = fit_htemtl(U, binary, opts, 'bilateral');
 % For school-specific regression, W is in transformed coordinates
 school = fit_htemtl(X, {X{1}(:,1), X{2}(:,1)}, struct('power', .5), 'school');
 raw_scores = X{1} * school.slopes(:,1) + school.intercepts(1);
+pooled = fit_htemtl(X, {X{1}(:,1), X{2}(:,1)}, struct('eta', 1), 'consensus');
 % A single design with two target columns
 shared = fit_htemtl(X{1}, X{1}(:,1:2) > 0, struct('compact', true));
 % A wide design shared by three tasks

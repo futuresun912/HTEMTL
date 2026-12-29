@@ -17,14 +17,19 @@ function model = fit_htemtl(X, y, options, method)
 %   hidden and max_iter. For bilateral, max_iter counts base updates.
 %   School option power in [0,1] defaults to .5. Score raw inputs via
 %   Xnew * model.slopes(:,j) + model.intercepts(j) for school j.
+%   'consensus' uses the same regression inputs and outputs with optional
+%   eta >= 0 (default 1). eta=0 keeps the weighted rank-one objective.
+%   'bilateral' accepts accelerated (polar start), refresh (update the
+%   task covariance) and iterations (map steps, default 24). Both flags
+%   default to false. model.map_iterations reports completed map steps.
 if nargin < 3
     options = struct();
 end
 if nargin < 4
     method = 'default';
 end
-if ~ischar(method) || ~isrow(method) || ~any(strcmp(method, {'default','bilateral','school'}))
-    error('fit_htemtl:method', 'Expected default, bilateral or school.');
+if ~ischar(method) || ~isrow(method) || ~any(strcmp(method, {'default','bilateral','school','consensus'}))
+    error('fit_htemtl:method', 'Expected default, bilateral, school or consensus.');
 end
 cells = iscell(X) && iscell(y) && numel(X) == numel(y);
 shared = isnumeric(X) && (isnumeric(y) || islogical(y)) && ...
@@ -42,8 +47,13 @@ if ~strcmp(method,'default')
         error('fit_htemtl:data', 'The selected method requires task cells.');
     end
     allowed = {'lam','gamma','beta','hidden','max_iter'};
-    if strcmp(method,'school')
+    if strcmp(method,'bilateral')
+        allowed = [allowed, {'accelerated','iterations','refresh'}];
+    else
         allowed{end+1} = 'power';
+        if strcmp(method,'consensus')
+            allowed{end+1} = 'eta';
+        end
     end
 end
 keys = fieldnames(options);
@@ -51,9 +61,15 @@ for i = 1:numel(keys)
     k = keys{i};
     v = options.(k);
     if ~ismember(k, allowed) || ~(isnumeric(v) || islogical(v)) || ...
-            ~isscalar(v) || ~isreal(v) || ~isfinite(v)
+            ~isscalar(v) || ~isreal(v) || issparse(v) || ~isfinite(v)
         error('fit_htemtl:options', 'Unexpected option or value for %s.', k);
     end
+end
+if isfield(options, 'iterations') && (options.iterations < 0 || fix(options.iterations) ~= options.iterations)
+    error('fit_htemtl:iterations', 'Expected nonnegative integer map steps.');
+end
+if isfield(options, 'eta') && options.eta < 0
+    error('fit_htemtl:eta', 'Expected a nonnegative consensus penalty.');
 end
 if isfield(options, 'gtol') && (~shared || options.gtol < 0)
     error('fit_htemtl:gtol', 'Use a nonnegative gtol with matrix inputs only.');
