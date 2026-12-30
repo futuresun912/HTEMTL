@@ -32,13 +32,20 @@ def _adjust(stats, slopes, offsets, penalties):
     """Ridge fit of residuals under a zero empirical mean per school."""
     n, zx, zy = stats
     sums = zy - np.einsum('tcd,dt->tc', zx, slopes) - n*offsets[:, None]
+    return _effects(n, sums, penalties)
+
+
+def _effects(n, sums, penalties):
+    """Shared counts across one fit or a batch of different slope fits."""
     # Use a zero multiplier for the disabled setting (infinite penalty).
     # An unobserved cohort has no residuals. Give it an exact zero effect,
     # even for a penalty so small that its reciprocal would overflow.
     inv = 1. / (np.where(n == 0., np.inf, n) + np.asarray(penalties)[:, None, None])
     w = n * inv
     den = (w*n).sum(axis=2, keepdims=True)
-    mu = (w*sums).sum(axis=2, keepdims=True) / np.where(den == 0., 1., den)
+    if sums.ndim == 3:
+        w, inv, den = w[:, None], inv[:, None], den[:, None]
+    mu = (w*sums).sum(axis=-1, keepdims=True) / np.where(den == 0., 1., den)
     return (sums - mu*n) * inv
 
 

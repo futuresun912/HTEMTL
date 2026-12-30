@@ -98,9 +98,13 @@ def pooled_shift(data, start):
     means = data.ymean - data.xmean @ (data.sy * (data.projection @ start))
     yy = (n @ data.tasks.loss.yy) / n.sum()
     rss = yy + start @ (data.gram @ start - 2. * data.xy)
+    return _mean_shift(n, means, yy, rss, data.sy)
+
+
+def _mean_shift(n, means, yy, rss, sy):
     if rss <= np.finfo(float).eps * 16. * yy:
         return np.zeros_like(means)
-    noise = data.sy**2 * rss * n.sum() / (n.sum() - len(n))
+    noise = sy**2 * rss * n.sum() / (n.sum() - len(n))
     sampling = noise / n
     denom = max(0., means.var(ddof=1) - sampling.mean()) + sampling
     center = np.average(means, weights=1. / denom)

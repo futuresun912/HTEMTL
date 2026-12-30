@@ -12,6 +12,8 @@ is a useful reference for the loss, synthetic design and initialization.
 
 | Question | Code and experiments | Main observation |
 |---|---|---|
+| What does the hidden map add at a strong start? | [Matched spectral update](SPECTRAL_STEP.md) | At fixed output the hidden model lowers the objective on 64/64 synthetic problems. Mean base rank is 12.72 vs 20. When refitting both arms, the AUC difference of .000020 is inconclusive. The batched search is 2.41× faster. |
+| How fast can we select 81 settings on School? | [Batched tenfold selection](SCHOOL_PATH.md) | Selection and refitting are 2.24× faster at the paired median. All 77,800 predictions agree across 20 new splits. The earlier cohort correction lowers RMSE on 20/20 splits and MAE on 19/20 relative to consensus. |
 | How fast is a direct map proposal? | [Scaled orthonormal frame](ISOMETRIC.md) | On 36 new synthetic problems, median CPU per fit falls from 61.03 to 42.12 ms. ER changes from .18992 to .19026 and AUC from .89675 to .89678. Neither prediction difference is conclusive. |
 | Can we correct within-school residuals? | [Cohort effects](SCHOOL_COHORTS.md) | Across 20 paired splits, training-only tenfold selection lowers RMSE from 10.01250 to 9.99954 and MAE from 7.92752 to 7.91816. The adjustment can raise rank and slightly hurts the medium-size group. |
 | Can we reduce the cost of transfer? | [Polar initialization](POLAR.md) | On 32 independent synthetic draws, median time including the refreshed proposal and 12 map steps falls from 78.19 to 58.59 ms. Mean AUC rises from .89645 to .89677. Starting near the joint predictor reduces the hidden-map advantage. |
@@ -30,6 +32,11 @@ hidden maps remains competitive. See the linked reports for matched
 controls, validation choices and exact reproduction commands.
 
 ### Choose an entry point
+
+- Use [DirectStep](SPECTRAL_STEP.md) to compare hidden and observed
+  maps at the same nonzero predictor, or to search one-step updates
+  with shared decompositions. [select_path](SCHOOL_PATH.md) evaluates
+  the School cohort grid in batches. Both are optional Python APIs.
 
 - Use [PreparedTasks](#reuse-a-training-fold) for different training
   sets per task. Use [SharedTasks](SHARED.md) when all tasks share
