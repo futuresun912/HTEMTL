@@ -140,10 +140,18 @@ def lift(base, target, *, hidden=True, iterations=24, accelerated=False):
 
 def _posterior(x, y, cov, steps, sigma=.175, *, refresh=False):
     """Mixed precision version of refine.posterior on normalized inputs."""
+    return _messages(x, y, cov, steps, sigma, refresh=refresh)[0]
+
+
+def _messages(x, y, cov, steps, sigma, *, refresh=False, state=None,
+              delay=4, floor=.03, relaxation=1.):
+    """Return all three variables needed to resume the Gaussian iteration."""
     tasks, _, d = x.shape
     w = np.zeros((d, tasks))
     residual = np.zeros_like(y, dtype=float)
     variance = np.diag(cov)
+    if state is not None:
+        w, residual, variance = state
     allowed = np.abs(cov) > .01
     precision = np.linalg.inv(cov)
     for i in range(steps):
@@ -164,19 +172,16 @@ def _posterior(x, y, cov, steps, sigma=.175, *, refresh=False):
         cc = np.linalg.inv(precision + np.diag(curvature))
         w = (field+w*curvature) @ cc
         variance = np.diag(cc)
-        if i >= 4 and (refresh or i % 3 == 1) and i+1 < steps:
-            moment = stabilize(w.T @ w/d+cc, floor=.03)
-            precision = np.linalg.inv(stabilize(moment*allowed, floor=.03))
-    return w
+        if i >= delay and (refresh or i % 3 == 1) and i+1 < steps:
+            moment = stabilize(w.T @ w/d+cc, floor=floor)
+            if relaxation != 1.:
+                moment = relaxation*moment + (1.-relaxation)*cov
+            cov = stabilize(moment*allowed, floor=floor)
+            precision = np.linalg.inv(cov)
+    return w, residual, variance
 
 
-def prepare(training, *, scale=1.6, mix=.8, sigma=.15, refresh=False):
-    """Propose a transfer on the balanced Gaussian Section 6.2 design.
-
-    With refresh=True update the coupled covariance after each step
-    from the fifth, using the original support and eigenvalue floor.
-    The independent base is identical in both modes.
-    """
+def _inputs(training, scale, mix, sigma):
     x, y = training
     if (np.iscomplexobj(x) or np.iscomplexobj(y) or np.ndim(x) != 3
             or np.shape(y) != np.shape(x)[:2] or not np.isin(y, [-1, 1]).all()
@@ -190,6 +195,17 @@ def prepare(training, *, scale=1.6, mix=.8, sigma=.15, refresh=False):
     if not np.isfinite(x).all():
         raise ValueError('Rescale inputs for the mixed precision proposal')
     y = np.asarray(y, dtype=float)
+    return p, x, y
+
+
+def prepare(training, *, scale=1.6, mix=.8, sigma=.15, refresh=False):
+    """Propose a transfer on the balanced Gaussian Section 6.2 design.
+
+    With refresh=True update the coupled covariance after each step
+    from the fifth, using the original support and eigenvalue floor.
+    The independent base is identical in both modes.
+    """
+    p, x, y = _inputs(training, scale, mix, sigma)
     w = _posterior(x, y, np.eye(len(x)), 9)
     c = cosine(w)
     mask = np.mean([membership(c, t) for t in (-1., 0., 1.)], axis=0)
@@ -213,6 +229,11 @@ def fit(problem, base, target, lam=5.e-5, gamma=.0014, beta=.00015,
             or min(lam, gamma, beta, rate) <= 0.):
         raise ValueError("Check predictor dimensions, penalties and step controls")
     proposal = lift(p, q, hidden=hidden, iterations=iterations, accelerated=accelerated)
+    return _finish(problem, p, proposal, lam, gamma, beta, hidden, steps, rate)
+
+
+def _finish(problem, p, proposal, lam, gamma, beta, hidden, steps, rate):
+    """Backtrack a feasible map proposal and make unrestricted base updates."""
     eye = np.eye(p.shape[1])
     lnorm = nuclear(proposal.left)
 

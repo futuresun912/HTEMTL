@@ -12,6 +12,8 @@ is a useful reference for the loss, synthetic design and initialization.
 
 | Question | Code and experiments | Main observation |
 |---|---|---|
+| How fast is a direct map proposal? | [Scaled orthonormal frame](ISOMETRIC.md) | On 36 new synthetic problems, median CPU per fit falls from 61.03 to 42.12 ms. ER changes from .18992 to .19026 and AUC from .89675 to .89678. Neither prediction difference is conclusive. |
+| Can we correct within-school residuals? | [Cohort effects](SCHOOL_COHORTS.md) | Across 20 paired splits, training-only tenfold selection lowers RMSE from 10.01250 to 9.99954 and MAE from 7.92752 to 7.91816. The adjustment can raise rank and slightly hurts the medium-size group. |
 | Can we reduce the cost of transfer? | [Polar initialization](POLAR.md) | On 32 independent synthetic draws, median time including the refreshed proposal and 12 map steps falls from 78.19 to 58.59 ms. Mean AUC rises from .89645 to .89677. Starting near the joint predictor reduces the hidden-map advantage. |
 | How much do smaller schools benefit? | [Partial pooling](SCHOOL_CONSENSUS.md) | Across 20 new splits, shrinking slopes toward the mean lowers RMSE from 10.03405 to 10.01172. A separate per-split tenfold selection gives 10.01250. |
 | When does the hidden map help? | [Bilateral transfer](BILATERAL.md) | Starting from the same independent base, transfer with a hidden map improves AUC in 48/48 draws. A direct restart from the joint proposal closes this gap. |
@@ -41,6 +43,11 @@ controls, validation choices and exact reproduction commands.
   training-derived predictors. Use [fit_school](SCHOOL_RANK_ONE.md)
   for centered regression with one common direction and school-specific
   loadings. Both are available from Python and MATLAB/Octave.
+- [Isometric transfer](ISOMETRIC.md) can change the initial basis
+  while keeping its column span. [Cohort calibration](SCHOOL_COHORTS.md)
+  uses the first three School indicators and evaluates 81 settings
+  with the same 90 inner model fits as the nine-setting baseline.
+  These optional extensions are available in Python.
 - [Polar transfer](POLAR.md) accelerates the fixed-endpoint step.
   The optional covariance refresh changes the initializer for the
   Gaussian experiment. [School consensus](SCHOOL_CONSENSUS.md)
