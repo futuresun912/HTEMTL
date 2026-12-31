@@ -31,15 +31,48 @@ def _parameters(data, stats, fits):
 def _errors(parameters, x, y, tasks):
     """Validation RMSE indexed by slope fit, shift switch and cohort penalty."""
     slopes, offsets, effects, shift = parameters
-    cohort = x[:, :3].argmax(axis=1)
-    # Only one set of uncalibrated residuals per fit. The offset adjustment
-    # is constant within a school, so it can be added after cohort centering.
-    residual = np.einsum("nd,mdn->mn", x, slopes[:, :, tasks]) + offsets[:, tasks] - y
-    residual = residual + effects[:, :, tasks, cohort]
-    unshifted = np.mean(residual**2, axis=2)
-    residual += shift[tasks]
-    shifted = np.mean(residual**2, axis=2)
-    return np.sqrt(np.stack((unshifted.T, shifted.T), axis=1))
+    # Pack pupils by school, then by cohort, to avoid duplicating every
+    # candidate's slopes for every pupil. Schools may have missing cohorts.
+    group = 3*tasks + x[:, :3].argmax(axis=1)
+    order = group.argsort(kind="stable")
+    counts = np.bincount(group)
+    ids = np.flatnonzero(counts)
+    n = counts[ids]
+    first = n.cumsum() - n
+    school, cohort = divmod(ids, 3)
+
+    # Batch the per-school matrix products with bounded padding. For
+    # highly uneven schools, fall back to one contiguous block per school.
+    sizes = np.bincount(tasks, minlength=slopes.shape[2])
+    starts = sizes.cumsum() - sizes
+    width = sizes.max()
+    if width * len(sizes) <= 4*len(x):
+        pupils = tasks[order]
+        pos = np.arange(len(x)) - starts[pupils]
+        features = np.zeros((len(sizes), width, x.shape[1]))
+        features[pupils, pos] = x[order]
+        pred = features @ slopes.transpose(2, 1, 0)
+        residual = pred[pupils, pos] + offsets.T[pupils]
+        del features, pred
+    else:
+        residual = np.empty((len(x), len(slopes)))
+        for task in np.flatnonzero(sizes):
+            rows = slice(starts[task], starts[task]+sizes[task])
+            np.matmul(x[order[rows]], slopes[:, :, task].T, out=residual[rows])
+            residual[rows] += offsets[:, task]
+    residual -= y[order, None]
+
+    # Both corrections are constant within each school/cohort. Its
+    # centered sum of squares is shared by all 18 calibration settings.
+    means = np.add.reduceat(residual, first, axis=0) / n[:, None]
+    residual -= np.repeat(means, n, axis=0)
+    within = np.einsum("nm,nm->m", residual, residual)
+    adjusted = effects[:, :, school, cohort] + means.T
+    plain = np.einsum("pmg,pmg,g->mp", adjusted, adjusted, n)
+    adjusted += shift[school]
+    shifted = np.einsum("pmg,pmg,g->mp", adjusted, adjusted, n)
+    total = np.stack((plain, shifted), axis=1) + within[:, None, None]
+    return np.sqrt(total / len(x))
 
 
 def select(training, *, power=1.):

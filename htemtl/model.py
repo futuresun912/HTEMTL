@@ -399,11 +399,22 @@ def _envelope(W, lam, gamma):
     X = W if len(W) >= W.shape[1] else W.T
     sq, v = np.linalg.eigh(X.T @ X)
     threshold = gamma / lam
-    active = sq > threshold
     residual = threshold / np.maximum(sq, threshold)
     value = .5 * lam * np.dot(sq, residual**2) + gamma * (1. - residual).sum()
-    basis = v[:, active]
-    grad = lam * (X + ((X @ basis) * (residual[active]**2 - 1.)) @ basis.T)
+    # eigh orders modes by increasing eigenvalue. School usually activates
+    # just the last mode, so avoid packing a mask and its indexed copies.
+    if sq[-1] <= threshold:
+        return value, lam * W
+    if len(sq) == 1 or sq[-2] <= threshold:
+        basis = v[:, -1:].copy()
+        change = residual[-1]**2 - 1.
+    else:
+        start = sq.searchsorted(threshold, side="right")
+        basis = np.asfortranarray(v[:, start:])
+        change = residual[start:]**2 - 1.
+    grad = ((X @ basis) * change) @ basis.T
+    grad += X
+    grad *= lam
     return value, grad if X is W else grad.T
 
 
