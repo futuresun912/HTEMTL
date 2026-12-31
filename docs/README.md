@@ -23,6 +23,7 @@ The studies and tests use the source checkout.
 
 ## School regression
 
+- [Training and scoring a single calibrated model](SCHOOL_FIT.md)
 - [School validation memory and spectral timings](SCHOOL_PERFORMANCE.md)
 - [Student weighting, calibration and matched hidden-map controls](SCHOOL_UPDATE.md)
 - [Faster School cross-validation and gradient evaluation](SCHOOL_SPEED.md)

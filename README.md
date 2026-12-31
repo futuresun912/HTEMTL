@@ -24,15 +24,19 @@ For your own data, pass one design matrix and one target vector per task.
 Use `hidden=False` for the observed-only control. For regression, set
 `regression=True` in both calls.
 
-## Reproduce the experiments
+## Experiments
 
-- [Faster classification fits](docs/OPTIMIZATION.md)
-- [Student-weighted School regression](docs/SCHOOL_UPDATE.md) and [lower-memory validation](docs/SCHOOL_PERFORMANCE.md)
-- [School hidden-map control](docs/SCHOOL_ABLATION.md) and [cross-validation timings](docs/SCHOOL_SPEED.md)
-- [Faster fitting for tasks with different sample counts](docs/PERFORMANCE.md)
-- [Hidden task ablation](docs/SPECTRAL_RAY.md) compares matched starts on synthetic data. Review the saved results with `python -m experiments.synthetic.spectral_ray_study`.
-- [School](docs/SCHOOL_PATH.md) covers regression and cross-validation. [Image experiments](docs/IMAGES.md) covers dataset preparation.
-- [Implementation guide](docs/guide.md) and [experiment index](docs/README.md) describe additional solvers, earlier results and limitations.
+| Question | Start here |
+| --- | --- |
+| How do I train one School predictor? | [Fit and predict](docs/SCHOOL_FIT.md) · [Calibration and controls](docs/SCHOOL_UPDATE.md) |
+| When do hidden tasks help? | [Synthetic comparisons](docs/SPECTRAL_RAY.md) · [School ablation](docs/SCHOOL_ABLATION.md) |
+| How do I reproduce the image experiments? | [Data and protocols](docs/IMAGES.md) · [CIFAR-10](docs/CIFAR_SIGNED.md) · [Fashion-MNIST](docs/FASHION_FAST.md) |
+| What affects training time? | [Classification](docs/OPTIMIZATION.md) · [Unequal task sizes](docs/PERFORMANCE.md) · [School validation](docs/SCHOOL_PERFORMANCE.md) |
+
+On School, selecting and refitting just HTEMTL or pHTEMTL was 3.98× or
+1.87× faster at the paired median than selecting all five models and
+refitting the requested one. The full comparison showed no consistent
+speedup. [See all runs](docs/SCHOOL_FIT.md) and the [implementation guide](docs/guide.md).
 
 ## Repository layout
 

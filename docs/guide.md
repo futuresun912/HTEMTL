@@ -37,6 +37,7 @@ controls, validation choices and exact reproduction commands.
 
 ### Choose an entry point
 
+- For one calibrated School model, use [fit_school](SCHOOL_FIT.md). It selects settings with tenfold validation and returns a predictor in exam points.
 - Use [DirectStep](SPECTRAL_STEP.md) to compare hidden and observed
   maps at the same nonzero predictor, or to search one-step updates
   with shared decompositions. [select_path](SCHOOL_PATH.md) evaluates

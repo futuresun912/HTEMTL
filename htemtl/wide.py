@@ -3,7 +3,7 @@ import numpy as np
 from scipy.linalg import cholesky, qr, solve_triangular
 from scipy.linalg.lapack import dpocon
 
-from htemtl.model import FactorMap, Model, _Loss, _SharedLoss, _fit, _prepare, _ridge
+from htemtl.model import FactorMap, Model, _Loss, _SharedLoss, _fit, _prepare, _real_array, _ridge
 
 
 class _Regression:
@@ -103,8 +103,10 @@ class SharedWideTasks(WideTasks):
     The compact model and predictions are in original feature coordinates.
     """
     def __init__(self, X, Y, regression=False, *, gtol=1e-6):
+        if np.iscomplexobj(X):
+            raise ValueError("Expected real data")
         x = np.array(X, dtype=float, copy=True, order="C")
-        y = np.asarray(Y, float)
+        y = _real_array(Y)
         if (x.ndim != 2 or not x.size or x.shape[1] <= len(x)
                 or y.ndim != 2 or not y.size or len(x) != len(y)
                 or not np.isfinite(x).all() or not np.isfinite(y).all()):

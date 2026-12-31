@@ -14,6 +14,7 @@ def _batches(images, batch_size):
     if (not isinstance(batch_size, (int, np.integer)) or batch_size <= 0
             or images.ndim != 2 or not images.size):
         raise ValueError("Expected a nonempty matrix and a positive integer batch size")
+    batch_size = int(batch_size)
     for i in range(0, len(images), batch_size):
         yield slice(i, min(i + batch_size, len(images)))
 

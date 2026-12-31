@@ -69,3 +69,119 @@ class SchoolPerformanceTests(unittest.TestCase):
         wide = slopes, offsets, effects, shift
         assert_allclose(_errors(narrow, x, y, tasks), _errors(wide, x, y, tasks),
                         rtol=0., atol=1.e-13)
+
+
+class DeploymentTests(unittest.TestCase):
+    @staticmethod
+    def training():
+        rng = np.random.default_rng(19100)
+        x = [np.column_stack((np.eye(3)[np.arange(n) % 3], rng.normal(size=(n, 3))))
+             for n in (15, 18, 23, 25)]
+        y = [i + 1.2*a[:, 3] + rng.normal(size=len(a)) for i, a in enumerate(x)]
+        return x, y
+
+    def test_single_model_matches_complete_selection_and_refit(self):
+        from experiments.school import school_update as study
+
+        data = self.training()
+        best, table = study.select(data, power=.5)
+        selected = study.refit(data, best, power=.5)
+        query = [v[:i] for i, v in enumerate(data[0])]
+        for name in ("HTEMTL", study.DEEP, study.ABLATION):
+            model = study.fit_school(*data, method=name, power=.5)
+            self.assertEqual(model.settings, best[name])
+            self.assertAlmostEqual(model.cv_rmse, table[name][best[name]], places=12)
+            slopes, offsets = selected[name]
+            assert_allclose(model.slopes, slopes, atol=1.e-12)
+            assert_allclose(model.intercepts, offsets, atol=1.e-12)
+            for z, a, b, pred in zip(query, slopes.T, offsets, model.predict(query), strict=True):
+                assert_allclose(pred, z @ a + b, atol=1.e-12)
+
+    def test_skipped_fits_and_grids(self):
+        from unittest.mock import patch
+        from experiments.school import school_update as study
+        from htemtl.model import PreparedTasks
+
+        data = self.training()
+        _, reference = study.select(data)
+        for name, calls in (("HTEMTL", 30), (study.DEEP, 60), (study.ABLATION, 60)):
+            with patch.object(PreparedTasks, "fit", autospec=True,
+                              side_effect=PreparedTasks.fit) as solver:
+                best, scores = study.select(data, method=name)
+            self.assertEqual(solver.call_count, calls)
+            self.assertEqual(list(best), [name])
+            self.assertEqual(list(scores[name]), list(reference[name]))
+            assert_allclose(list(scores[name].values()), list(reference[name].values()),
+                            atol=1.e-12, rtol=0.)
+
+    def test_invalid_method_and_queries(self):
+        from experiments.school import school_update as study
+
+        x, y = self.training()
+        for name in (None, "unknown", study.MATCHED):
+            with self.assertRaises(ValueError):
+                study.fit_school(x, y, method=name)
+        fit = study.fit_school(x, y, method="HTEMTL")
+        first = x[0]
+        invalid = [first[:, :-1], first.astype(complex), np.zeros_like(first),
+                   np.full_like(first, np.inf)]
+        for query in (x[:-1], *([a] + x[1:] for a in invalid)):
+            with self.assertRaises(ValueError):
+                fit.predict(query)
+
+    def test_sparse_and_fallback_eigensolves(self):
+        from unittest.mock import patch
+        import htemtl.model as ht
+
+        rng = np.random.default_rng(19101)
+        q = np.linalg.qr(rng.normal(size=(100, 18)))[0]
+        # Include a zero matrix, a dominant mode below threshold, tied
+        # active modes, a threshold mode, and a very small penalty.
+        with patch.object(ht, "dsyevr", wraps=ht.dsyevr) as partial:
+            for s, gamma in (([0.], 1.), ([.9, .8], 1.), ([6., .5], 1.),
+                             ([6., 2., 2., 1.], 1.), ([6., .5], 1.e-9)):
+                value = q * np.pad(s, (0, 18-len(s)))
+                for w in (value, value.T):
+                    actual, gradient = ht._envelope(w, 1., gamma)
+                    ref, direct = ht._profile(w, 1., gamma)[:2]
+                    assert_allclose(actual, ref, atol=1.e-12, rtol=1.e-12)
+                    assert_allclose(gradient, direct, atol=1.e-12, rtol=1.e-12)
+            self.assertEqual(partial.call_count, 6)
+        with patch.object(ht, "dsyevr", return_value=(None, None, None, None, 1)):
+            w = q * np.r_[6., np.ones(17)*.5]
+            actual, gradient = ht._envelope(w, 1., 1.)
+            ref, direct = ht._profile(w, 1., 1.)[:2]
+            assert_allclose(actual, ref, atol=1.e-12)
+            assert_allclose(gradient, direct, atol=1.e-12)
+
+    def test_fit_archive_pairs(self):
+        import csv
+        from experiments import RESULTS
+        from experiments.benchmarks.school_fit import SEEDS, MODES
+
+        with (RESULTS / "school_fit.csv").open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([(int(r["repeat"]), int(r["seed"]), r["requested"]) for r in rows],
+                         [(i, s, m) for i in (1, 2) for s in SEEDS for m in MODES])
+        for r in rows:
+            self.assertEqual(int(r["matching_settings"]), 5 if r["requested"] == "all" else 1)
+            for key in ("max_cv_gap", "max_rmse_gap", "max_mae_gap"):
+                self.assertTrue(0 <= float(r[key]) <= 1.e-8)
+
+    def test_held_out_configurations(self):
+        import csv
+        from experiments import RESULTS
+        from experiments.benchmarks.school_fit import SEEDS
+        from experiments.school.school_update import ABLATION, DEEP, MATCHED
+
+        with (RESULTS / "school_scores.csv").open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        methods = ("STL", "pooled", "HTEMTL", DEEP, ABLATION, MATCHED)
+        index = {(int(r["seed"]), r["model"]): r for r in rows}
+        self.assertEqual(len(index), len(rows))
+        self.assertEqual(set(index), {(s, m) for s in SEEDS for m in methods})
+        for seed in SEEDS:
+            for key in ("lam", "gamma", "beta", "shift", "alpha"):
+                self.assertEqual(index[seed, DEEP][key], index[seed, MATCHED][key])
+        for r in rows:
+            self.assertTrue(all(0 <= float(r[k]) < np.inf for k in ("cv_rmse", "rmse", "mae")))

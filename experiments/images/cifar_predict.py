@@ -22,6 +22,7 @@ class CifarPredictor:
                 or x.ndim != 2 or not x.size):
             raise ValueError("Use a nonempty query matrix and a positive integer batch size")
         out = np.empty((len(x), len(self.bias)))
+        batch_size = int(batch_size)
         for i in range(0, len(x), batch_size):
             sl = slice(i, i+batch_size)
             out[sl] = signed(x[sl], self.bins) @ self.weights + self.bias

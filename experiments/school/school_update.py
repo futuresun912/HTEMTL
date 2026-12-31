@@ -1,6 +1,7 @@
 """Student-weighted School regression with identical calibration options for all fits."""
 import argparse
 import csv
+from dataclasses import dataclass
 from pathlib import Path
 from time import process_time
 
@@ -9,6 +10,7 @@ import numpy as np
 from experiments import RESULTS
 from experiments.school.school import load_school, trial
 from experiments.school.school_centered import ABLATION, WithinSchool, candidates
+from experiments.school.school_centered import PENALTIES as REGULARIZERS
 from experiments.school.school_cohorts import PENALTIES, _check, _effects, _folds, _sums
 from experiments.school.school_consensus import pooled_shift
 
@@ -75,13 +77,20 @@ def _errors(parameters, x, y, tasks):
     return np.sqrt(total / len(x))
 
 
-def select(training, *, power=1.):
-    """Choose all settings on ten inner folds. Each school must be shuffled first."""
+def select(training, *, power=1., method=None):
+    """Tune one grouped method or all methods on ten inner folds.
+
+    Shuffle within each school first. For a single model, pass "HTEMTL",
+    "pHTEMTL" or "pHTEMTL-L0". The default retains all comparison models.
+    """
+    if method is not None and method not in ("HTEMTL", DEEP, ABLATION):
+        raise ValueError("Expected HTEMTL, pHTEMTL or pHTEMTL-L0")
+    requested = None if method is None else {method: REGULARIZERS}
     x, y = _check(*training)
     errors = {}
     for xt, yt, xv, yv, tasks in _folds(x, y):
         data = WithinSchool(xt, yt)
-        fits = list(candidates(data, power=power))
+        fits = list(candidates(data, power=power, selected=requested))
         grid = _errors(_parameters(data, _sums(xt, yt), fits), xv, yv, tasks)
         for (name, hp, _), scores in zip(fits, grid, strict=True):
             store = errors.setdefault(name, {})
@@ -120,6 +129,46 @@ def refit(training, best, *, power=1.):
     """Return raw slopes and intercepts for each selected configuration."""
     choices = {(name, "selected"): key for name, key in best.items()}
     return {name: model for (name, _), model in _refit(training, choices, power).items()}
+
+
+@dataclass(frozen=True)
+class SchoolPredictor:
+    """Raw-unit model for the same schools in training order."""
+    method: str
+    settings: tuple
+    cv_rmse: float
+    slopes: np.ndarray
+    intercepts: np.ndarray
+
+    def predict(self, views):
+        """Return one prediction vector per school, allowing empty queries."""
+        if len(views) != len(self.intercepts):
+            raise ValueError("Provide one query matrix per training school")
+        scores = []
+        for x, w, offset in zip(views, self.slopes.T, self.intercepts, strict=True):
+            x = np.asarray(x)
+            if (x.ndim != 2 or x.shape[1] != len(w) or x.dtype.kind not in "biuf"
+                    or not np.isfinite(x).all()):
+                raise ValueError("Expected finite real query rows in training feature order")
+            z = x[:, :3]
+            if not (((z == 0.) | (z == 1.)).all() and (z.sum(1) == 1.).all()):
+                raise ValueError("Expected three one-hot cohort columns")
+            with np.errstate(over="ignore", invalid="ignore"):
+                score = x @ w + offset
+            if not np.isfinite(score).all():
+                raise ValueError("Nonfinite predictions. Rescale query rows.")
+            scores.append(score)
+        return scores
+
+
+def fit_school(x, y, *, method=DEEP, power=1.):
+    """Tune and refit one calibrated model on pre-shuffled training rows."""
+    if method is None:
+        raise ValueError("Choose one grouped method")
+    best, means = select((x, y), power=power, method=method)
+    a, b = refit((x, y), best, power=power)[method]
+    key = best[method]
+    return SchoolPredictor(method, key, float(means[method][key]), a, b)
 
 
 def _updated(path, seed):

@@ -107,6 +107,28 @@ class SolverTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ht.metrics(x, y, [[1., invalid]], regression=True)
 
+    def test_reject_overflow_before_thresholding_and_ranking(self):
+        x = [np.array([[-2.], [2.]])]
+        for regression in (True, False):
+            with self.assertRaisesRegex(ValueError, "Nonfinite"):
+                ht.metrics(x, [[0., 1.]], [[1.e308]], regression=regression)
+
+    def test_real_inputs_and_vector_shapes(self):
+        from htemtl.wide import SharedWideTasks
+        x, y = np.eye(4, 5), np.array([0., 1., 0., 1.])
+        ref = ht.stl([x], [y], regression=True)
+        for vector in (y[None, :], y[:, None]):
+            assert_allclose(ht.stl([x], [vector], regression=True), ref)
+        for wrong in (y.reshape(2, 2), y[None, None, :], y.astype(complex)):
+            with self.assertRaises(ValueError):
+                ht.PreparedTasks([x], [wrong])
+        for a, b in ((x+1j, y), (x, y+1j)):
+            with self.assertRaises(ValueError):
+                ht.PreparedTasks([a], [b])
+            for cls in (ht.SharedTasks, SharedWideTasks):
+                with self.assertRaises(ValueError):
+                    cls(a, b[:, None])
+
     def test_covariance_start(self):
         W = self.rng.normal(size=(8, 5))
         assert_allclose(lrr(W), np.eye(5))

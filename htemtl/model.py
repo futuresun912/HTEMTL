@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.linalg import norm
+from scipy.linalg.lapack import dsyevr
 from scipy.optimize import minimize
 from scipy.special import expit
 from scipy.stats import rankdata
@@ -54,13 +55,24 @@ class Model:
         return w
 
 
+def _real_array(a):
+    values = np.asarray(a)
+    if values.dtype.kind == "c":
+        raise ValueError("Expected real data")
+    return np.asarray(values, dtype=float)
+
+
 def _prepare(X, y, regression):
     if len(X) != len(y) or not len(X):
         raise ValueError("Provide one X and one y per task")
-    xs = [np.asarray(a, dtype=float) for a in X]
-    ys = [np.asarray(b, dtype=float).reshape(-1) for b in y]
+    xs = [_real_array(a) for a in X]
+    ys = [_real_array(b) for b in y]
     d = xs[0].shape[-1] if xs[0].ndim == 2 else 0
     for i, (a, b) in enumerate(zip(xs, ys)):
+        if b.ndim == 2 and 1 in b.shape:
+            b = ys[i] = b.reshape(-1)
+        if b.ndim != 1:
+            raise ValueError(f"Expected one target vector for task {i}")
         if (not d or not len(b) or a.shape != (len(b), d)
                 or not np.isfinite(a).all() or not np.isfinite(b).all()):
             raise ValueError(f"Invalid observations for task {i}")
@@ -323,7 +335,7 @@ class _SharedLoss:
         if not np.isscalar(gtol) or not np.isfinite(gtol) or gtol < 0:
             raise ValueError("Use a finite nonnegative gradient tolerance")
         self.gtol = gtol
-        x, y = np.asarray(X, float), np.asarray(Y, float)
+        x, y = _real_array(X), _real_array(Y)
         if (x.ndim != 2 or y.ndim != 2 or not x.size or not y.size or len(x) != len(y)
                 or not np.isfinite(x).all() or not np.isfinite(y).all()):
             raise ValueError("Expected finite n-by-d X and n-by-T Y with matching rows")
@@ -397,21 +409,42 @@ def _profile(W, lam, gamma):
 def _envelope(W, lam, gamma):
     """Use the smaller Gram matrix. Inactive directions need no eigenvectors."""
     X = W if len(W) >= W.shape[1] else W.T
-    sq, v = np.linalg.eigh(X.T @ X)
     threshold = gamma / lam
-    residual = threshold / np.maximum(sq, threshold)
-    value = .5 * lam * np.dot(sq, residual**2) + gamma * (1. - residual).sum()
-    # eigh orders modes by increasing eigenvalue. School usually activates
-    # just the last mode, so avoid packing a mask and its indexed copies.
-    if sq[-1] <= threshold:
-        return value, lam * W
-    if len(sq) == 1 or sq[-2] <= threshold:
-        basis = v[:, -1:].copy()
-        change = residual[-1]**2 - 1.
-    else:
+    gram = X.T @ X
+    # If a single coordinate carries much of the energy, few modes
+    # usually survive. Trace subtraction is safe only if the threshold
+    # is appreciable compared with the total energy. Otherwise use eigh.
+    active = None
+    d = len(gram)
+    if 12 <= d <= 64 and len(X) >= 4*d and gram.dtype == np.float64:
+        total = gram.trace()
+        if total <= threshold:
+            return .5 * lam * total, lam * W
+        if (threshold >= 1.e-4 * total and total < 8.e307
+                and gram.diagonal().max() >= .25 * total):
+            # Twice the trace bounds the spectrum with rounding headroom.
+            eig, vectors, count, _, info = dsyevr(gram, lower=1, range="V",
+                                                 vl=threshold, vu=2.*total)
+            if info == 0:
+                if not count:
+                    return .5 * lam * total, lam * W
+                active = eig[:count]
+                basis = vectors[:, :count]
+    if active is None:
+        sq, v = np.linalg.eigh(gram)
+        residual = threshold / np.maximum(sq, threshold)
+        value = .5 * lam * np.dot(sq, residual**2) + gamma * (1. - residual).sum()
+        if sq[-1] <= threshold:
+            return value, lam * W
         start = sq.searchsorted(threshold, side="right")
         basis = np.asfortranarray(v[:, start:])
         change = residual[start:]**2 - 1.
+    else:
+        # Each active eigenvalue s contributes gamma*(1-threshold/(2*s)).
+        # All remaining eigenvalues enter only through their sum.
+        residual = threshold / active
+        value = .5 * lam * (total - active.sum()) + gamma * (count - .5 * residual.sum())
+        change = residual**2 - 1.
     grad = ((X @ basis) * change) @ basis.T
     grad += X
     grad *= lam
@@ -588,15 +621,19 @@ def metrics(X, y, W, regression=False):
         scale = np.sqrt(count)
         rmse = mae = 0.
         for x, y_task, w in zip(xs, ys, W.T):
-            err = x @ w
-            err -= y_task
+            with np.errstate(over="ignore", invalid="ignore"):
+                err = x @ w
+                err -= y_task
+            if not np.isfinite(err).all():
+                raise ValueError("Nonfinite residuals. Rescale inputs or coefficients.")
             np.abs(err, out=err)
             err /= scale
             rmse = np.hypot(rmse, norm(err))
             err /= scale
             mae += err.sum()
         return rmse, mae
-    scores = [a @ w for a, w in zip(xs, W.T)]
+    with np.errstate(over="ignore", invalid="ignore"):
+        scores = [a @ w for a, w in zip(xs, W.T)]
     # Compute midranks together for equal sample counts. With varying
     # counts avoid padding, which would affect ties and class balance.
     batches = {}
@@ -610,6 +647,8 @@ def metrics(X, y, W, regression=False):
         if np.any((n == 0) | (n == size)):
             raise ValueError("AUC requires both classes per evaluation task")
         values = np.stack([scores[i] for i in idx])
+        if not np.isfinite(values).all():
+            raise ValueError("Nonfinite scores. Rescale inputs or coefficients.")
         errors += np.count_nonzero((values >= 0) != pos)
         rank_sum = (rankdata(values, axis=1) * pos).sum(axis=1)
         auc[idx] = (rank_sum - .5*n*(n+1)) / (n*(size-n))
