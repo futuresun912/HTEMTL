@@ -85,12 +85,12 @@ def no_hidden(shallow):
                    L=(FactorMap(empty, empty),))
 
 
-def candidates(data, *, controls=True, selected=None):
+def candidates(data, *, controls=True, selected=None, power=None):
     """Fit requested candidates, sharing one shallow solution per setting."""
     def need(name, hp):
         return selected is None or hp in selected.get(name, ())
 
-    p = data.tasks
+    p = data.tasks if power is None else data.reweighted(power)
     start = p.stl(beta=.1)
     for beta in (.01, .1, 1.):
         hp = (0., 0., beta)
