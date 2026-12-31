@@ -4,3 +4,6 @@ __pycache__/
 .venv/
 .DS_Store
 /data/
+/rerun*/
+/build/
+*.egg-info/

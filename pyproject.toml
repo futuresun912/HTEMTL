@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "htemtl"
+version = "0.1.0"
+description = "Grouped Multi-Task Learning with Hidden Tasks Enhancement"
+readme = "README.md"
+requires-python = ">=3.10"
+dynamic = ["dependencies"]
+
+[tool.setuptools]
+packages = ["htemtl"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
