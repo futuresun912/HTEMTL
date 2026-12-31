@@ -27,7 +27,7 @@ Use `hidden=False` for the observed-only control. For regression, set
 ## Reproduce the experiments
 
 - [Faster classification fits](docs/OPTIMIZATION.md)
-- [School hidden-map control](docs/SCHOOL_ABLATION.md)
+- [School hidden-map control](docs/SCHOOL_ABLATION.md) and [cross-validation timings](docs/SCHOOL_SPEED.md)
 - [Faster fitting for tasks with different sample counts](docs/PERFORMANCE.md)
 - [Hidden task ablation](docs/SPECTRAL_RAY.md) compares matched starts on synthetic data. Review the saved results with `python -m experiments.synthetic.spectral_ray_study`.
 - [School](docs/SCHOOL_PATH.md) covers regression and cross-validation. [Image experiments](docs/IMAGES.md) covers dataset preparation.

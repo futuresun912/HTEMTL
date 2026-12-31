@@ -23,6 +23,7 @@ The studies and tests use the source checkout.
 
 ## School regression
 
+- [Faster School cross-validation and gradient evaluation](SCHOOL_SPEED.md)
 - [School hidden-map control](SCHOOL_ABLATION.md)
 - [Centered regression on the School dataset](SCHOOL_CENTERED.md)
 - [Training-only cohort effects on School](SCHOOL_COHORTS.md)

@@ -3,8 +3,9 @@ from dataclasses import replace
 
 import numpy as np
 from scipy.io import loadmat
+from scipy.linalg import norm
 
-from htemtl.model import PreparedTasks, metrics
+from htemtl.model import PreparedTasks, _prepare, metrics
 
 
 def load_school(path, seed):
@@ -85,15 +86,37 @@ def candidates(train, selected=None, *, ablate=False):
             yield "pHTEMTL_no_L", hp, control.W
 
 
+def _validation_rmse(validation, models):
+    """Score the full grid together, preserving the pooled sample weights."""
+    x, y = _prepare(*validation, regression=True)
+    # Columns of each school's matrix are candidates. Use one product
+    # per school, then a scaled BLAS norm per candidate (not per task).
+    weights = np.stack([w for _, _, w in models], axis=0)
+    if weights.shape[1:] != (x[0].shape[1], len(x)) or not np.isfinite(weights).all():
+        raise ValueError("Invalid candidate weights")
+    weights = np.ascontiguousarray(weights.transpose(2, 1, 0))
+    rows = sum(map(len, y))
+    residuals = np.empty((rows, len(models)))
+    offset = 0
+    for a, b, w in zip(x, y, weights):
+        block = residuals[offset:offset+len(b)]
+        np.matmul(a, w, out=block)
+        block -= b[:, None]
+        offset += len(b)
+    residuals /= np.sqrt(rows)
+    return [norm(r) for r in residuals.T]
+
+
 def trial(args, *, ablate=False):
     path, seed = args
     train, test = load_school(path, seed)
     validation = {}
     for i in range(10):
         tr, va, scale = transform(*fold(train, i), partial=.6)
-        for name, hp, w in candidates(tr, ablate=ablate):
+        models = list(candidates(tr, ablate=ablate))
+        for (name, hp, _), rmse in zip(models, _validation_rmse(va, models)):
             scores = validation.setdefault(name, {}).setdefault(hp, [])
-            scores.append(scale * metrics(*va, w, regression=True)[0])
+            scores.append(scale * rmse)
     best = {k: min(h, key=lambda hp: np.mean(h[hp])) for k, h in validation.items()}
     tr, te, scale = transform(train, test, partial=.6)
     rows = []

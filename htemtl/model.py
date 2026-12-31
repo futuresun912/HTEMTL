@@ -447,11 +447,14 @@ def _initial(shallow, depth, hidden):
     return np.concatenate(parts)
 
 
-def _chain(W, blocks):
+def _chain(W, blocks, products=None):
     values = [W]
     for block in blocks:
         A, B = block[:2]
-        next_W = (W @ A) @ B.T
+        wa = W @ A
+        if products is not None:
+            products.append(wa)
+        next_W = wa @ B.T
         if len(block) == 4:
             C, D = block[2:]
             next_W += C @ (D.T @ W)
@@ -462,31 +465,48 @@ def _chain(W, blocks):
 
 def _objective(x, loss, lam, gamma, beta, depth, phi, hidden):
     W, blocks = _unpack(x, loss.shape, depth, hidden)
-    values = _chain(W, blocks)
+    products = []
+    values = _chain(W, blocks, products)
     pred = values[-1]
     value, g = loss(pred)
     last, dlast = _envelope(pred, lam / phi**(depth-1), gamma / phi**(depth-1))
     g += dlast
     value += last + .5 * beta * np.sum(W**2)
-    grads = [None] * len(blocks)
+    if not blocks:
+        return value, (g + beta*W).ravel()
+    # Each block of the flat gradient is written once. Block views
+    # use the same C-order layout as their corresponding parameters.
+    gradient = np.empty_like(x)
+    base, grads = _unpack(gradient, loss.shape, depth, hidden)
     for i in reversed(range(len(blocks))):
         P, Q = values[i:i+2]
         a, b = lam / phi**i, gamma / phi**i
         r = P - Q
-        value += .5 * a * np.sum(r*r) + .5 * b * sum(np.sum(f*f) for f in blocks[i])
-        h = g - a*r
+        value += .5 * a * (r*r).sum() + .5 * b * sum((f*f).sum() for f in blocks[i])
+        r *= a
+        g -= r
+        h = g
         A, B = blocks[i][:2]
         # Differentiate Q = (P A) B' + C (D' P) through both products.
         hb = h @ B
-        block_grad = [P.T @ hb + b*A, h.T @ (P @ A) + b*B]
-        g = a*r + hb @ A.T
+        ga, gb = grads[i][:2]
+        np.matmul(P.T, hb, out=ga)
+        np.matmul(h.T, products[i], out=gb)
+        ga += b*A
+        gb += b*B
+        g = r
+        g += hb @ A.T
         if hidden:
             C, D = blocks[i][2:]
-            block_grad.extend([h @ (P.T @ D) + b*C, P @ (h.T @ C) + b*D])
+            gc, gd = grads[i][2:]
+            np.matmul(h, P.T @ D, out=gc)
+            np.matmul(P, h.T @ C, out=gd)
+            gc += b*C
+            gd += b*D
             g += D @ (C.T @ h)
-        grads[i] = block_grad
-    flat = [(g + beta*W).ravel()] + [v.ravel() for group in grads for v in group]
-    return value, np.concatenate(flat)
+    np.multiply(W, beta, out=base)
+    base += g
+    return value, gradient
 
 
 def fit(X, y, lam=.1, gamma=.01, beta=.01, hidden=True, depth=1,
